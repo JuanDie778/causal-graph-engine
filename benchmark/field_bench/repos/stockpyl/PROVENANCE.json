@@ -1,0 +1,191 @@
+{
+  "schema_version": "1.0",
+  "pkg_id": "stockpyl",
+  "domain": "operations_research_inventory",
+  "upstream_repo": "LarrySnyder/stockpyl",
+  "upstream_url": "https://github.com/LarrySnyder/stockpyl",
+  "commit_sha": "0bae176c9671ad73bbe1f2fbe34f503fdf48349d",
+  "commit_date": "2026-06-10T19:07:51Z",
+  "spdx_license": "MIT",
+  "license_file": "LICENSE",
+  "license_sha256": "211896df8f045cf313caf2ad74af806daf79d0f08d64737eac7a8d4d1366bde0",
+  "package_subdir": "src/stockpyl",
+  "import_root": "src",
+  "top_module": "stockpyl",
+  "upstream_test_files_count": 30,
+  "inclusion_rule": "Verbatim extraction from commit tarball 0bae176c9671ad73bbe1f2fbe34f503fdf48349d: all blobs under 'src/stockpyl/' plus root files ['LICENSE', 'README.md', 'pyproject.toml', 'setup.cfg', 'setup.py', 'requirements.txt']. Zero source modifications (Anti-Goodhart Rule, docs/07 §2.2).",
+  "total_files": 35,
+  "total_py_files": 28,
+  "py_files_sha256": {
+    "setup.py": "2b616c117f4d888edb069bf3a4ca106b4dcef6318c08feab023a139176bf7b17",
+    "src/stockpyl/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "src/stockpyl/demand_source.py": "3065c8bf3134c8db6de1a0c69a1f8be0f42636f7c4220354206a643aa9516946",
+    "src/stockpyl/disruption_process.py": "16973fc3b0c49cac3797888239ca738698242d4dd40513f984363afee4788206",
+    "src/stockpyl/eoq.py": "20cd456e294c3713f4b865337c96d8ecb38346b03588ccc03c2d3a01943b85ed",
+    "src/stockpyl/finite_horizon.py": "ffff738d298e4bfd70cbbc1dcfa00ec9636cdfa2f283d29ca66832fddab69c05",
+    "src/stockpyl/gsm_helpers.py": "47e5cd66c909da3ce00be145a1db92efaf334522aa157cbd77f250dce1ac9ce1",
+    "src/stockpyl/gsm_serial.py": "ee9bcd67c0fac87a1c47dfea552ece644ce407a495ab87863aae41a032a14efc",
+    "src/stockpyl/gsm_tree.py": "aab4807f43b76dcc89272788ad2e96f6868e66592f840becaa3d874a1ee67491",
+    "src/stockpyl/helpers.py": "8e920d11d4f48a7eb0e1572560ec4e766054ccf5f1436d69ba38cd5df56ecfdf",
+    "src/stockpyl/instances.py": "518ccde28bd225321d4dfa0f6c0ec580e5da45687992f0872bec4123e15d044b",
+    "src/stockpyl/inventory_capacity.py": "f220a143b24ac517b2e7800955ea034c4c2fac4416da4b623c05533aae961f75",
+    "src/stockpyl/loss_functions.py": "4908a3ab456cef503f23a97ae38ff96b6dc38b6a2e6a50c8c688e8bcd148bab0",
+    "src/stockpyl/meio_general.py": "f3aba0b8d40f9f6ebf55ac22fb5c739ed6440158a4a181dafa005f92cdfbb85e",
+    "src/stockpyl/newsvendor.py": "00c17dd77a71c3b276afe0acc626ae33c5f98e58b486f02a6f8d1f8ebaaf0957",
+    "src/stockpyl/node_state_vars.py": "687dbe0267aa8ca480110b272bab5dcda2b04fc5ffd8336a5db9ebcfa071b907",
+    "src/stockpyl/optimization.py": "5802bf75bb66f21ae7f1a07e1a0d0165b3ef46f2f2f4f832f6035207fc1a882e",
+    "src/stockpyl/policy.py": "52a4164135e5db6f0b9bc2720facac8bd5d70716130d252e2a63d16c2b8db7d5",
+    "src/stockpyl/rq.py": "a673ef76f9b85d5ecf2ca48f3ca5daff276017eaa79317a05fc95b799126a5bb",
+    "src/stockpyl/sim.py": "2db0be48e550f3cac51720301860ea1621b85b410268cb2612725a7f444e291f",
+    "src/stockpyl/sim_io.py": "cd21692f24a6f4364c1ba92460ad3aa26a99739321f8d935f0167df58ac8c419",
+    "src/stockpyl/ss.py": "59f700efc72cce64f7bf8db655a0f5ac0915a75550b23bbd34fd552bc6668a4e",
+    "src/stockpyl/ssm_serial.py": "1f822d9cbb810ad65dc79ec6a85f9e56eb7a85b0d5f76ed9439c955c46b6730c",
+    "src/stockpyl/supply_chain_network.py": "da9545bce0bb66b7d535d69894543a89554d353bfe94467ee4cc7d6ec90cb23b",
+    "src/stockpyl/supply_chain_node.py": "2162d83208555b5458505dca9fa8cc93c9ea7d191feeedee0f7eae4bc4f86d44",
+    "src/stockpyl/supply_chain_product.py": "d054f3a03412e64a516435f835639e128517b54d707c8bc998caf10de3a045b3",
+    "src/stockpyl/supply_uncertainty.py": "5956efbeb8b801d782ebf019be43280faaf8081bec8cc00f9993134227d3d016",
+    "src/stockpyl/wagner_whitin.py": "0f70c3697790f3abd498aef58a6a27c5994b982f6c6b0bdeb59fb25523beda8c"
+  },
+  "files": {
+    "LICENSE": {
+      "sha256": "211896df8f045cf313caf2ad74af806daf79d0f08d64737eac7a8d4d1366bde0",
+      "bytes": 1074
+    },
+    "pyproject.toml": {
+      "sha256": "676d2395b01c3682b821281845bc5b4ea30eea9324ab3dceeabaf2079803b03c",
+      "bytes": 97
+    },
+    "README.md": {
+      "sha256": "9be8df744d0265ddcd5a301aca07fb86141b2b07962ba545a73eed0338f9f695",
+      "bytes": 4133
+    },
+    "requirements.txt": {
+      "sha256": "c14b580f543ecc78670ccdef0c18252df04e1fef1fb6ba155230f6634fec73bd",
+      "bytes": 193
+    },
+    "setup.cfg": {
+      "sha256": "11e4eed84933761c72cd9a7f92d10a6415362a162588eef37b802a88ff58ade2",
+      "bytes": 1359
+    },
+    "setup.py": {
+      "sha256": "2b616c117f4d888edb069bf3a4ca106b4dcef6318c08feab023a139176bf7b17",
+      "bytes": 66
+    },
+    "src/stockpyl/__init__.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "src/stockpyl/aux_files/stockpyl_instances_metadata.rst": {
+      "sha256": "94369716396059ec50f895285d38dddc3f3dd23d26b097b6abe7be999bb97aae",
+      "bytes": 43206
+    },
+    "src/stockpyl/datasets/stockpyl_instances.json": {
+      "sha256": "c5e2b4227a0ffe2b7e0d400f9dc684cb461df2cada7d6156177b7d3b7e6d8313",
+      "bytes": 411377
+    },
+    "src/stockpyl/demand_source.py": {
+      "sha256": "3065c8bf3134c8db6de1a0c69a1f8be0f42636f7c4220354206a643aa9516946",
+      "bytes": 22761
+    },
+    "src/stockpyl/disruption_process.py": {
+      "sha256": "16973fc3b0c49cac3797888239ca738698242d4dd40513f984363afee4788206",
+      "bytes": 14941
+    },
+    "src/stockpyl/eoq.py": {
+      "sha256": "20cd456e294c3713f4b865337c96d8ecb38346b03588ccc03c2d3a01943b85ed",
+      "bytes": 23002
+    },
+    "src/stockpyl/finite_horizon.py": {
+      "sha256": "ffff738d298e4bfd70cbbc1dcfa00ec9636cdfa2f283d29ca66832fddab69c05",
+      "bytes": 31669
+    },
+    "src/stockpyl/gsm_helpers.py": {
+      "sha256": "47e5cd66c909da3ce00be145a1db92efaf334522aa157cbd77f250dce1ac9ce1",
+      "bytes": 10242
+    },
+    "src/stockpyl/gsm_serial.py": {
+      "sha256": "ee9bcd67c0fac87a1c47dfea552ece644ce407a495ab87863aae41a032a14efc",
+      "bytes": 10590
+    },
+    "src/stockpyl/gsm_tree.py": {
+      "sha256": "aab4807f43b76dcc89272788ad2e96f6868e66592f840becaa3d874a1ee67491",
+      "bytes": 36054
+    },
+    "src/stockpyl/helpers.py": {
+      "sha256": "8e920d11d4f48a7eb0e1572560ec4e766054ccf5f1436d69ba38cd5df56ecfdf",
+      "bytes": 37283
+    },
+    "src/stockpyl/instances.py": {
+      "sha256": "518ccde28bd225321d4dfa0f6c0ec580e5da45687992f0872bec4123e15d044b",
+      "bytes": 9419
+    },
+    "src/stockpyl/inventory_capacity.py": {
+      "sha256": "f220a143b24ac517b2e7800955ea034c4c2fac4416da4b623c05533aae961f75",
+      "bytes": 9083
+    },
+    "src/stockpyl/loss_functions.py": {
+      "sha256": "4908a3ab456cef503f23a97ae38ff96b6dc38b6a2e6a50c8c688e8bcd148bab0",
+      "bytes": 39020
+    },
+    "src/stockpyl/meio_general.py": {
+      "sha256": "f3aba0b8d40f9f6ebf55ac22fb5c739ed6440158a4a181dafa005f92cdfbb85e",
+      "bytes": 20530
+    },
+    "src/stockpyl/newsvendor.py": {
+      "sha256": "00c17dd77a71c3b276afe0acc626ae33c5f98e58b486f02a6f8d1f8ebaaf0957",
+      "bytes": 33275
+    },
+    "src/stockpyl/node_state_vars.py": {
+      "sha256": "687dbe0267aa8ca480110b272bab5dcda2b04fc5ffd8336a5db9ebcfa071b907",
+      "bytes": 68475
+    },
+    "src/stockpyl/optimization.py": {
+      "sha256": "5802bf75bb66f21ae7f1a07e1a0d0165b3ef46f2f2f4f832f6035207fc1a882e",
+      "bytes": 2671
+    },
+    "src/stockpyl/policy.py": {
+      "sha256": "52a4164135e5db6f0b9bc2720facac8bd5d70716130d252e2a63d16c2b8db7d5",
+      "bytes": 22192
+    },
+    "src/stockpyl/rq.py": {
+      "sha256": "a673ef76f9b85d5ecf2ca48f3ca5daff276017eaa79317a05fc95b799126a5bb",
+      "bytes": 22754
+    },
+    "src/stockpyl/sim.py": {
+      "sha256": "2db0be48e550f3cac51720301860ea1621b85b410268cb2612725a7f444e291f",
+      "bytes": 49914
+    },
+    "src/stockpyl/sim_io.py": {
+      "sha256": "cd21692f24a6f4364c1ba92460ad3aa26a99739321f8d935f0167df58ac8c419",
+      "bytes": 18226
+    },
+    "src/stockpyl/ss.py": {
+      "sha256": "59f700efc72cce64f7bf8db655a0f5ac0915a75550b23bbd34fd552bc6668a4e",
+      "bytes": 13673
+    },
+    "src/stockpyl/ssm_serial.py": {
+      "sha256": "1f822d9cbb810ad65dc79ec6a85f9e56eb7a85b0d5f76ed9439c955c46b6730c",
+      "bytes": 37087
+    },
+    "src/stockpyl/supply_chain_network.py": {
+      "sha256": "da9545bce0bb66b7d535d69894543a89554d353bfe94467ee4cc7d6ec90cb23b",
+      "bytes": 64095
+    },
+    "src/stockpyl/supply_chain_node.py": {
+      "sha256": "2162d83208555b5458505dca9fa8cc93c9ea7d191feeedee0f7eae4bc4f86d44",
+      "bytes": 86177
+    },
+    "src/stockpyl/supply_chain_product.py": {
+      "sha256": "d054f3a03412e64a516435f835639e128517b54d707c8bc998caf10de3a045b3",
+      "bytes": 23859
+    },
+    "src/stockpyl/supply_uncertainty.py": {
+      "sha256": "5956efbeb8b801d782ebf019be43280faaf8081bec8cc00f9993134227d3d016",
+      "bytes": 22455
+    },
+    "src/stockpyl/wagner_whitin.py": {
+      "sha256": "0f70c3697790f3abd498aef58a6a27c5994b982f6c6b0bdeb59fb25523beda8c",
+      "bytes": 4965
+    }
+  }
+}
