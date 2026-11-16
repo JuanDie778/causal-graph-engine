@@ -31,6 +31,7 @@ jobs:
       - run: python -m pip install -e ".[dev]"
       - run: make lint
       - run: make verify-baseline
+      - run: make verify-field-corpus
 
   test-fast:
     name: Fast Suite (${{ matrix.os }})

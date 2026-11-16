@@ -1,7 +1,7 @@
-.PHONY: install install-dev test test-fast test-unit test-e2e test-full or_bench fidelity lint verify-baseline mcp diff ui clean
+.PHONY: install install-dev test test-fast test-unit test-e2e test-full or_bench fidelity lint verify-baseline verify-field-corpus probe-e1 mcp diff ui clean
 
 PY ?= python
-LINT_PATHS = cge/diff cge/ingest_adapters cge/mcp tests/unit tests/test_ingest_adapters.py examples run_ui.py
+LINT_PATHS = cge/diff cge/ingest_adapters cge/mcp benchmark/field_bench tests/unit tests/test_ingest_adapters.py examples run_ui.py
 FAST_PATHS = tests/unit tests/test_ingest_adapters.py golden_case/tests benchmark
 
 install:
@@ -36,6 +36,12 @@ lint:
 verify-baseline:
 	$(PY) benchmark/baseline_bench/generate_manifest.py --verify
 	$(PY) benchmark/baseline_bench/ground_truth.py --verify
+
+verify-field-corpus:
+	$(PY) benchmark/field_bench/freeze_corpus.py --verify
+
+probe-e1:
+	$(PY) benchmark/field_bench/coverage_probe.py --output-dir benchmark/field_bench/results
 
 mcp:
 	$(PY) -m cge.mcp --transport stdio
