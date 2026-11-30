@@ -926,13 +926,86 @@ def probe_single_package(spec: FrozenRepoSpec, repos_root: Path = REPOS_ROOT) ->
     }
 
 
+def _build_baseline_comparison(summary: Dict[str, Any], baseline: Dict[str, Any]) -> Dict[str, Any]:
+    """Computes deterministic `v0 -> vX` deltas against a saved baseline report."""
+    b_agg = baseline.get("aggregate", {})
+    c_agg = summary["aggregate"]
+    b_pkgs = {p["pkg_id"]: p for p in baseline.get("packages", [])}
+
+    per_pkg: Dict[str, Dict[str, Any]] = {}
+    for pkg in summary["packages"]:
+        pid = pkg["pkg_id"]
+        bp = b_pkgs.get(pid, {})
+        b_cert = int(bp.get("certified_count", 0))
+        c_cert = int(pkg["certified_count"])
+        b_cov = float(bp.get("cov_verified", 0.0))
+        c_cov = float(pkg["cov_verified"])
+        per_pkg[pid] = {
+            "v0_certified": b_cert,
+            "current_certified": c_cert,
+            "delta_certified": c_cert - b_cert,
+            "v0_cov": round(b_cov, 6),
+            "current_cov": round(c_cov, 6),
+            "delta_cov_pp": round((c_cov - b_cov) * 100.0, 2),
+        }
+
+    b_tax = b_agg.get("failure_taxonomy", {})
+    c_tax = c_agg.get("failure_taxonomy", {})
+    all_codes = list(dict.fromkeys(list(b_tax.keys()) + list(c_tax.keys())))
+    tax_deltas = {
+        code: {
+            "v0": int(b_tax.get(code, 0)),
+            "current": int(c_tax.get(code, 0)),
+            "delta": int(c_tax.get(code, 0)) - int(b_tax.get(code, 0)),
+        }
+        for code in all_codes
+    }
+
+    b_micro = float(b_agg.get("cov_micro", 0.0))
+    c_micro = float(c_agg["cov_micro"])
+    b_macro = float(b_agg.get("cov_macro", 0.0))
+    c_macro = float(c_agg["cov_macro"])
+    b_roots = float(b_agg.get("cov_discovered_roots_micro", 0.0))
+    c_roots = float(c_agg["cov_discovered_roots_micro"])
+    b_div = int(b_agg.get("numerical_divergence_count", 0))
+    c_div = int(c_agg["numerical_divergence_count"])
+
+    return {
+        "baseline_tag": str(baseline.get("tag", "v0")),
+        "baseline_engine_commit_sha": str(baseline.get("engine_commit_sha", "UNKNOWN")),
+        "v0_total_certified": int(b_agg.get("total_certified", 0)),
+        "current_total_certified": int(c_agg["total_certified"]),
+        "delta_total_certified": int(c_agg["total_certified"]) - int(b_agg.get("total_certified", 0)),
+        "v0_cov_micro": round(b_micro, 6),
+        "current_cov_micro": round(c_micro, 6),
+        "delta_cov_micro_pp": round((c_micro - b_micro) * 100.0, 2),
+        "v0_cov_macro": round(b_macro, 6),
+        "current_cov_macro": round(c_macro, 6),
+        "delta_cov_macro_pp": round((c_macro - b_macro) * 100.0, 2),
+        "v0_cov_discovered_roots_micro": round(b_roots, 6),
+        "current_cov_discovered_roots_micro": round(c_roots, 6),
+        "delta_cov_discovered_roots_pp": round((c_roots - b_roots) * 100.0, 2),
+        "v0_numerical_divergence_count": b_div,
+        "current_numerical_divergence_count": c_div,
+        "delta_numerical_divergence_count": c_div - b_div,
+        "per_package": per_pkg,
+        "failure_taxonomy_delta": tax_deltas,
+    }
+
+
 def render_markdown_report(summary: Dict[str, Any]) -> str:
-    """Renders the human-readable Markdown report `e1_coverage_v0.md`."""
+    """Renders the human-readable Markdown report `e1_coverage_<tag>.md`."""
+    tag = str(summary.get("tag") or "v0")
     agg = summary["aggregate"]
+    motor_label = (
+        "Motor evaluado (`cge/` intacto):"
+        if tag == "v0"
+        else f"Motor evaluado (`{tag}` — `cge/ingest_adapters` + `cge/mcp`):"
+    )
     lines: List[str] = [
-        "# Experimento `E1` (`v0`) — Cobertura Zero-Config Determinista en Código OSS Externo",
+        f"# Experimento `E1` (`{tag}`) — Cobertura Zero-Config Determinista en Código OSS Externo",
         "",
-        f"- **Motor evaluado (`cge/` intacto):** `{summary['engine_commit_sha'][:12]}`",
+        f"- **{motor_label}** `{summary['engine_commit_sha'][:12]}`",
         f"- **Tolerancia Sobol exigida:** `max_rel_err <= {summary['fidelity_rel_tol']:.0e}` "
         f"(mínimo `{summary['min_valid_sobol_points']}` puntos válidos de `{summary['sobol_base_samples']}`)",
         "- **Umbral pre-registrado `H4` (`docs/07` §6):** `Cov >= 60.0%`",
@@ -946,12 +1019,51 @@ def render_markdown_report(summary: Dict[str, Any]) -> str:
         f"(`{agg['total_certified_roots']} / {agg['total_discovered_roots']}`)",
         f"- **Divergencias numéricas silenciosas (`FIDELITY_NUMERICAL_DIVERGENCE`):** "
         f"**`{agg['numerical_divergence_count']}`**",
-        "",
-        "## 1. Resultados por Paquete (`R-real-externo`)",
-        "",
-        "| Paquete (`pkg_id`) | Dominio | Módulos `.py` | Entrypoints cuantitativos | Compilados (`L0/L1` + `L2`) | Certificados Sobol (`<= 1e-6`) | `Cov` verificado | Raíces `list_submodels()` cert. | Métodos OOP públicos (fuera de top-level) |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
+
+    comp = summary.get("baseline_comparison")
+    if isinstance(comp, dict):
+        b_tag = comp.get("baseline_tag", "v0")
+        lines.extend(
+            [
+                "",
+                f"## 0. Comparativa Explícita `{b_tag} -> {tag}`",
+                "",
+                f"| Métrica | `{b_tag}` (línea base) | `{tag}` (actual) | Delta (`{b_tag} -> {tag}`) |",
+                "|---|---:|---:|---:|",
+                f"| `Cov_micro` (global) | {comp['v0_cov_micro'] * 100:.2f}% ({comp['v0_total_certified']}/{agg['total_quantitative_entrypoints']}) | "
+                f"**{comp['current_cov_micro'] * 100:.2f}%** ({comp['current_total_certified']}/{agg['total_quantitative_entrypoints']}) | "
+                f"**{comp['delta_cov_micro_pp']:+.2f} pp** ({comp['delta_total_certified']:+d} fns) |",
+                f"| `Cov_macro` (equiponderado) | {comp['v0_cov_macro'] * 100:.2f}% | "
+                f"**{comp['current_cov_macro'] * 100:.2f}%** | **{comp['delta_cov_macro_pp']:+.2f} pp** |",
+                f"| `Cov` raíces `list_submodels()` | {comp['v0_cov_discovered_roots_micro'] * 100:.2f}% | "
+                f"**{comp['current_cov_discovered_roots_micro'] * 100:.2f}%** | **{comp['delta_cov_discovered_roots_pp']:+.2f} pp** |",
+                f"| `FIDELITY_NUMERICAL_DIVERGENCE` | {comp['v0_numerical_divergence_count']} | "
+                f"**{comp['current_numerical_divergence_count']}** | **{comp['delta_numerical_divergence_count']:+d}** |",
+                "",
+                f"| Paquete (`pkg_id`) | `{b_tag}` Certificados (`Cov`) | `{tag}` Certificados (`Cov`) | Delta `Cov` |",
+                "|---|---:|---:|---:|",
+            ]
+        )
+        for pkg in summary["packages"]:
+            pid = pkg["pkg_id"]
+            pp = comp.get("per_package", {}).get(pid, {})
+            n_q = pkg["quantitative_public_entrypoints"]
+            lines.append(
+                f"| `{pid}` | {pp.get('v0_certified', 0)}/{n_q} ({pp.get('v0_cov', 0.0) * 100:.2f}%) | "
+                f"**{pp.get('current_certified', 0)}/{n_q} ({pp.get('current_cov', 0.0) * 100:.2f}%)** | "
+                f"**{pp.get('delta_cov_pp', 0.0):+.2f} pp** ({pp.get('delta_certified', 0):+d}) |"
+            )
+
+    lines.extend(
+        [
+            "",
+            "## 1. Resultados por Paquete (`R-real-externo`)",
+            "",
+            "| Paquete (`pkg_id`) | Dominio | Módulos `.py` | Entrypoints cuantitativos | Compilados (`L0/L1` + `L2`) | Certificados Sobol (`<= 1e-6`) | `Cov` verificado | Raíces `list_submodels()` cert. | Métodos OOP públicos (fuera de top-level) |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
 
     for pkg in summary["packages"]:
         comp_str = (
@@ -1027,7 +1139,7 @@ def render_markdown_report(summary: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def run_full_probe(repos_root: Path = REPOS_ROOT) -> Dict[str, Any]:
+def run_full_probe(repos_root: Path = REPOS_ROOT, tag: str = "v0") -> Dict[str, Any]:
     ok, errs = verify_corpus(repos_root)
     if not ok:
         raise RuntimeError(f"Corpus provenance verification failed before E1 probe: {errs}")
@@ -1068,9 +1180,11 @@ def run_full_probe(repos_root: Path = REPOS_ROOT) -> Dict[str, Any]:
         for k, v in p["failure_taxonomy"].items():
             global_failures[k] += int(v)
 
+    clean_tag = tag.strip() or "v0"
     return {
         "schema_version": "1.0",
-        "experiment": "E1_ZERO_CONFIG_COVERAGE_V0",
+        "experiment": f"E1_ZERO_CONFIG_COVERAGE_{clean_tag.upper()}",
+        "tag": clean_tag,
         "engine_commit_sha": _git_head_sha(),
         "sobol_base_samples": SOBOL_BASE_SAMPLES,
         "min_valid_sobol_points": MIN_VALID_SOBOL_POINTS,
@@ -1125,9 +1239,16 @@ def verify_saved_report(report_path: Path) -> Tuple[bool, List[str]]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run or verify E1 Zero-Config coverage probe (docs/07 F1).")
+    parser = argparse.ArgumentParser(description="Run or verify E1 Zero-Config coverage probe (docs/07 F1 / F1.5).")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_RESULTS_DIR, help="Directory for E1 JSON/MD output.")
-    parser.add_argument("--verify-report", type=Path, default=None, help="Verify an existing e1_coverage_v0.json file.")
+    parser.add_argument("--tag", type=str, default="v0", help="Report version tag (e.g. 'v0' or 'v1').")
+    parser.add_argument(
+        "--baseline-json",
+        type=Path,
+        default=None,
+        help="Optional baseline JSON for v0->vX comparison (defaults to <output-dir>/e1_coverage_v0.json when tag != v0).",
+    )
+    parser.add_argument("--verify-report", type=Path, default=None, help="Verify an existing e1_coverage_<tag>.json file.")
     parser.add_argument("--worker-pkg", type=str, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--repos-root", type=Path, default=REPOS_ROOT, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -1144,17 +1265,32 @@ def main() -> int:
         print(f"[OK] Verified E1 report schema and invariants: {args.verify_report}")
         return 0
 
-    summary = run_full_probe(repos_root=args.repos_root)
+    clean_tag = (args.tag or "v0").strip()
+    if not clean_tag.replace("_", "").replace("-", "").isalnum():
+        print(f"[FAIL] Invalid --tag: {clean_tag!r}", file=sys.stderr)
+        return 1
+
+    summary = run_full_probe(repos_root=args.repos_root, tag=clean_tag)
     out_dir: Path = args.output_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    json_path = out_dir / "e1_coverage_v0.json"
-    md_path = out_dir / "e1_coverage_v0.md"
+
+    baseline_path = args.baseline_json
+    if baseline_path is None and clean_tag != "v0":
+        cand_v0 = out_dir / "e1_coverage_v0.json"
+        if cand_v0.is_file():
+            baseline_path = cand_v0
+    if baseline_path is not None and baseline_path.is_file():
+        baseline_data = json.loads(baseline_path.read_text(encoding="utf-8"))
+        summary["baseline_comparison"] = _build_baseline_comparison(summary, baseline_data)
+
+    json_path = out_dir / f"e1_coverage_{clean_tag}.json"
+    md_path = out_dir / f"e1_coverage_{clean_tag}.md"
 
     json_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     md_path.write_text(render_markdown_report(summary), encoding="utf-8")
 
     agg = summary["aggregate"]
-    print(f"=== E1 ZERO-CONFIG COVERAGE PROBE (v0) — elapsed {summary['elapsed_seconds']:.2f}s ===")
+    print(f"=== E1 ZERO-CONFIG COVERAGE PROBE ({clean_tag}) — elapsed {summary['elapsed_seconds']:.2f}s ===")
     for p in summary["packages"]:
         print(
             f"  {p['pkg_id']:14s} | quant={p['quantitative_public_entrypoints']:4d} | "

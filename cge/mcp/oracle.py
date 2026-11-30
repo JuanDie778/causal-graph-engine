@@ -33,6 +33,10 @@ from .prover import (
     _SAFE_NUMERIC_MODS,
     _clean_json_val,
     _extract_identifiers,
+    _extract_unbound_symbolic_identifiers,
+    _fast_eval_float,
+    _fast_simplify,
+    _has_non_integer_float_pow,
     _parse_propositional_cnf,
     evaluate_constraint_at_state,
     prove_on_graph,
@@ -41,6 +45,16 @@ from .prover import (
 _PROPOSITIONAL_CONSTR_RE = re.compile(
     r"(=>|->|<=>|<->|&&|\|\||!=|!(?!=)|\b(?:and|or|not|And|Or|Not|Implies)\b|(?<![<=>!])<(?![=>-])|(?<![<=>-])>(?!=))"
 )
+
+
+class UnboundSymbolicConstantError(ValueError):
+    """Se lanza cuando un mecanismo simbólico contiene símbolos libres fuera de `graph.nodes` y `pi`."""
+
+    def __init__(self, node_id: str, unbound_symbols: List[str], message: str) -> None:
+        super().__init__(message)
+        self.node_id = node_id
+        self.unbound_symbols = list(unbound_symbols)
+        self.error_code = "UNBOUND_SYMBOLIC_IDENTIFIER"
 
 
 def _normalize_graph_for_solver(
@@ -469,7 +483,13 @@ class ActorDBOracle:
                         }
 
                     avail_subs = adapter.list_submodels() if hasattr(adapter, "list_submodels") else []
-                    if explicit_submodel and avail_subs and explicit_submodel not in avail_subs:
+                    is_valid_submodel = True
+                    if explicit_submodel:
+                        if hasattr(adapter, "has_submodel"):
+                            is_valid_submodel = bool(adapter.has_submodel(explicit_submodel))
+                        elif avail_subs:
+                            is_valid_submodel = explicit_submodel in avail_subs
+                    if explicit_submodel and not is_valid_submodel:
                         return None, False, {
                             "status": "ERROR",
                             "error_code": "INVALID_SUBMODEL",
@@ -492,7 +512,7 @@ class ActorDBOracle:
                             file_hint=file_hint,
                         )
                     )
-                    ckey = f"adapter:{repo_id}:{repo_dir.as_posix()}:{fs_sig}:{effective_sub}"
+                    ckey = f"adapter:{repo_id}:{repo_dir.as_posix()}:{fs_sig}:{file_hint or ''}:{effective_sub}"
                     with self._lock:
                         if ckey in self._cache:
                             return self._cache[ckey], True, None
@@ -692,16 +712,23 @@ class ActorDBOracle:
         bb_map = getattr(graph, "_blackbox_callables", {}) or {}
         surr_map = (graph.metadata or {}).get("blackbox_surrogates", {}) or {}
 
+        known_nodes = set(graph.nodes.keys())
         for nid, node in graph.nodes.items():
             if node.symbolic_expr:
+                unbound = _extract_unbound_symbolic_identifiers(node.symbolic_expr, known_nodes, local_syms)
+                if unbound:
+                    raise UnboundSymbolicConstantError(
+                        nid,
+                        unbound,
+                        f"Node '{nid}' symbolic_expr references unbound symbol(s) {unbound} outside graph.nodes; "
+                        f"refusing evaluation to prevent silent zero-substitution.",
+                    )
                 expr = sp.sympify(node.symbolic_expr, locals=local_syms)
-                mechanisms[nid] = expr
                 try:
                     raw_expr = parse_expr(node.symbolic_expr, local_dict=local_syms, evaluate=False)
                 except Exception:
                     raw_expr = expr
-                for s in expr.free_symbols | raw_expr.free_symbols:
-                    syms[str(s)] = s
+                mechanisms[nid] = expr
                 f_s = sorted(str(s) for s in raw_expr.free_symbols)
                 try:
                     fn_c = sp.lambdify([syms[s] for s in f_s], raw_expr, modules=safe_mods)
@@ -713,10 +740,16 @@ class ActorDBOracle:
                 p_names, py_fn = bb_map[nid]
                 compiled_fns[nid] = (list(p_names), py_fn)
             elif nid in surr_map and surr_map[nid].get("surrogate_sympy_expr"):
-                expr = sp.sympify(surr_map[nid]["surrogate_sympy_expr"], locals=local_syms)
+                surr_str = str(surr_map[nid]["surrogate_sympy_expr"])
+                unbound_s = _extract_unbound_symbolic_identifiers(surr_str, known_nodes, local_syms)
+                if unbound_s:
+                    raise UnboundSymbolicConstantError(
+                        nid,
+                        unbound_s,
+                        f"Node '{nid}' surrogate_sympy_expr references unbound symbol(s) {unbound_s} outside graph.nodes.",
+                    )
+                expr = sp.sympify(surr_str, locals=local_syms)
                 mechanisms[nid] = expr
-                for s in expr.free_symbols:
-                    syms[str(s)] = s
                 f_s = sorted(str(s) for s in expr.free_symbols)
                 compiled_fns[nid] = (f_s, sp.lambdify([syms[s] for s in f_s], expr, modules=safe_mods))
 
@@ -756,48 +789,79 @@ class ActorDBOracle:
                 continue
             if nid in compiled_fns and graph.nodes[nid].category not in ("exogenous", "control"):
                 arg_names, fn = compiled_fns[nid]
-                args = [state.get(a, 0.0) for a in arg_names]
+                missing_args = [a for a in arg_names if a not in state]
+                if missing_args:
+                    raise UnboundSymbolicConstantError(
+                        nid,
+                        missing_args,
+                        f"Node '{nid}' evaluation depends on unbound actor(s) {missing_args} missing from graph state.",
+                    )
+                args = [state[a] for a in arg_names]
                 state[nid] = float(fn(*args))
         return state
 
     @staticmethod
     def _select_active_branch(expr_in: sp.Expr, subs_nom: Dict[Any, float]) -> sp.Expr:
-        """Colapsa Min/Max/Abs/Piecewise a su rama activa en el estado nominal."""
-        cur_e = expr_in
-        for _ in range(12):
-            replaced_any = False
-            for sub in list(sp.postorder_traversal(cur_e)):
-                if isinstance(sub, sp.Min) and len(sub.args) >= 2:
-                    chosen_m = min(sub.args, key=lambda a: float(a.evalf(subs=subs_nom)))
-                    cur_e = cur_e.xreplace({sub: chosen_m})
-                    replaced_any = True
-                    break
-                elif isinstance(sub, sp.Max) and len(sub.args) >= 2:
-                    chosen_m = max(sub.args, key=lambda a: float(a.evalf(subs=subs_nom)))
-                    cur_e = cur_e.xreplace({sub: chosen_m})
-                    replaced_any = True
-                    break
-                elif isinstance(sub, sp.Abs) and len(sub.args) == 1:
-                    v_a = float(sub.args[0].evalf(subs=subs_nom))
-                    cur_e = cur_e.xreplace({sub: (sub.args[0] if v_a >= 0.0 else -sub.args[0])})
-                    replaced_any = True
-                    break
-                elif isinstance(sub, sp.Piecewise):
-                    chosen = sub.args[-1][0]
-                    for val_b, cond_b in sub.args:
-                        if cond_b is sp.true or cond_b is True:
-                            chosen = val_b
-                            break
-                        c_eval = cond_b.xreplace(subs_nom)
+        """Colapsa Min/Max/Abs/Piecewise a su rama activa en el estado nominal en O(|DAG|)."""
+        if not expr_in.has(sp.Min, sp.Max, sp.Abs, sp.Piecewise):
+            return expr_in
+        subs_f: Dict[Any, Any] = {
+            k: (v if isinstance(v, sp.Float) else sp.Float(float(v)))
+            for k, v in subs_nom.items()
+        }
+        if sp.pi not in subs_f:
+            subs_f[sp.pi] = sp.Float(math.pi)
+        memo: Dict[sp.Basic, sp.Basic] = {}
+
+        def _collapse(node: sp.Basic) -> sp.Basic:
+            if node in memo:
+                return memo[node]
+            if not node.args or not node.has(sp.Min, sp.Max, sp.Abs, sp.Piecewise):
+                memo[node] = node
+                return node
+            if isinstance(node, sp.Piecewise):
+                chosen_raw = node.args[-1][0]
+                for val_b, cond_b in node.args:
+                    if cond_b is sp.true or cond_b is True:
+                        chosen_raw = val_b
+                        break
+                    c_eval = cond_b.xreplace(subs_f)
+                    if c_eval not in (sp.true, sp.false, True, False):
+                        try:
+                            c_eval = c_eval.evalf()
+                        except Exception:
+                            pass
+                    try:
                         if bool(c_eval) is True:
-                            chosen = val_b
+                            chosen_raw = val_b
                             break
-                    cur_e = cur_e.xreplace({sub: chosen})
-                    replaced_any = True
-                    break
-            if not replaced_any:
-                break
-        return cur_e
+                    except TypeError:
+                        continue
+                res = _collapse(chosen_raw)
+                memo[node] = res
+                return res
+            if isinstance(node, sp.Min) and len(node.args) >= 2:
+                c_args = [_collapse(a) for a in node.args]
+                res = min(c_args, key=lambda a: _fast_eval_float(a, subs_f))
+                memo[node] = res
+                return res
+            if isinstance(node, sp.Max) and len(node.args) >= 2:
+                c_args = [_collapse(a) for a in node.args]
+                res = max(c_args, key=lambda a: _fast_eval_float(a, subs_f))
+                memo[node] = res
+                return res
+            if isinstance(node, sp.Abs) and len(node.args) == 1:
+                inner = _collapse(node.args[0])
+                v_a = _fast_eval_float(inner, subs_f)
+                res = inner if v_a >= 0.0 else -inner
+                memo[node] = res
+                return res
+            new_args = tuple(_collapse(a) for a in node.args)
+            res = node if all(na is oa for na, oa in zip(new_args, node.args)) else node.func(*new_args)
+            memo[node] = res
+            return res
+
+        return _collapse(expr_in)  # type: ignore[return-value]
 
     @classmethod
     def _populate_local_edge_sensitivities(
@@ -827,16 +891,16 @@ class ActorDBOracle:
                 continue
 
             local_w: Optional[float] = None
-            if v in mechanisms and u in syms:
+            if v in mechanisms and u in syms and len(str(mechanisms[v])) <= 1800:
                 try:
                     act_e = cls._select_active_branch(mechanisms[v], subs_nom)
                     deriv_e = sp.diff(act_e, syms[u])
-                    val_f = float(deriv_e.evalf(subs=subs_nom))
+                    val_f = _fast_eval_float(deriv_e, subs_nom)
                     if math.isfinite(val_f):
                         local_w = round(val_f, 8)
                 except Exception:
                     local_w = None
-            elif compiled_fns and v in compiled_fns:
+            if local_w is None and compiled_fns and v in compiled_fns:
                 arg_names, py_fn = compiled_fns[v]
                 if u in arg_names:
                     u_idx = arg_names.index(u)
@@ -912,9 +976,13 @@ class ActorDBOracle:
 
         try:
             topo = list(nx.topological_sort(dag))
+            if target not in mechanisms:
+                return None, None, False
+
+            subs_nom = {syms[k]: nominal_state[k] for k in nominal_state if k in syms}
             expanded: Dict[str, sp.Expr] = {}
             expanded_active: Dict[str, sp.Expr] = {}
-            subs_nom = {syms[k]: nominal_state[k] for k in nominal_state if k in syms}
+            tree_too_large = False
 
             for nid in topo:
                 if nid == source or nid not in mechanisms:
@@ -922,34 +990,60 @@ class ActorDBOracle:
                     expanded_active[nid] = syms[nid]
                 else:
                     raw_e = mechanisms[nid]
+                    if len(str(raw_e)) > 1000 or any(
+                        str(fs) in expanded and len(str(expanded[str(fs)])) > 600
+                        for fs in raw_e.free_symbols
+                    ):
+                        tree_too_large = True
+                        break
                     s_map = {syms[k]: expanded[k] for k in expanded if k in syms and k != nid}
                     expanded[nid] = raw_e.xreplace(s_map)
+                    if len(str(expanded[nid])) > 1200:
+                        tree_too_large = True
+                        break
 
                     act_e = cls._select_active_branch(raw_e, subs_nom)
                     s_act_map = {syms[k]: expanded_active[k] for k in expanded_active if k in syms and k != nid}
                     expanded_active[nid] = act_e.xreplace(s_act_map)
 
-            if target not in mechanisms:
-                return None, None, False
+            if tree_too_large:
+                # Exact O(|E|) forward-mode symbolic AD over unexpanded SSA nodes (avoids O(2^|V|) tree blowup)
+                d_num: Dict[str, float] = {nid: (1.0 if nid == source else 0.0) for nid in topo}
+                for nid in topo:
+                    if nid == source or nid not in mechanisms:
+                        continue
+                    act_loc = cls._select_active_branch(mechanisms[nid], subs_nom)
+                    acc_d = 0.0
+                    for fs_sym in act_loc.free_symbols:
+                        p_id = str(fs_sym)
+                        if p_id in d_num and abs(d_num[p_id]) > 0.0:
+                            loc_pd = _fast_eval_float(sp.diff(act_loc, fs_sym), subs_nom)
+                            acc_d += loc_pd * d_num[p_id]
+                    d_num[nid] = acc_d
+                return None, d_num.get(target, 0.0), False
 
             raw_diff = sp.diff(expanded[target], syms[source])
-            is_zero = False
             if raw_diff == 0:
-                sym_out = "0"
-                is_zero = True
-            elif not raw_diff.has(sp.Min, sp.Max, sp.Piecewise, sp.Abs, sp.Derivative):
-                simp_d = sp.simplify(raw_diff)
-                sym_out = str(simp_d)
-                if simp_d == 0:
-                    is_zero = True
+                return "0", 0.0, True
+
+            act_diff = sp.diff(expanded_active[target], syms[source])
+            num_val = _fast_eval_float(act_diff, subs_nom)
+
+            is_zero = False
+            if not raw_diff.has(sp.Min, sp.Max, sp.Piecewise, sp.Abs, sp.Derivative):
+                if _has_non_integer_float_pow(raw_diff) and math.isfinite(num_val) and abs(num_val) > 1e-11:
+                    sym_out = str(raw_diff)
+                else:
+                    simp_d = _fast_simplify(raw_diff)
+                    sym_out = str(simp_d)
+                    if simp_d == 0:
+                        is_zero = True
             else:
                 sym_out = str(raw_diff)
 
             if is_zero:
                 return "0", 0.0, True
 
-            act_diff = sp.diff(expanded_active[target], syms[source])
-            num_val = float(act_diff.evalf(subs=subs_nom))
             return sym_out, num_val, False
         except Exception:
             return None, None, False
@@ -1131,7 +1225,19 @@ class ActorDBOracle:
             })
 
         k_clean = max(1, min(int(top_k_paths), 25))
-        dag, syms, mechanisms, compiled_fns = self._compile_graph_mechanisms(graph)
+        try:
+            dag, syms, mechanisms, compiled_fns = self._compile_graph_mechanisms(graph)
+        except UnboundSymbolicConstantError as exc:
+            return _clean_json_val({
+                "status": "ERROR",
+                "error_code": exc.error_code,
+                "seal": "UNSUPPORTED",
+                "system_id": graph.system_id,
+                "node_id": exc.node_id,
+                "unbound_symbols": exc.unbound_symbols,
+                "message": str(exc),
+                "zero_hallucination_verified": True,
+            })
 
         if not nx.is_directed_acyclic_graph(dag):
             cycles = [list(c) for c in nx.simple_cycles(dag)]
@@ -1148,6 +1254,17 @@ class ActorDBOracle:
 
         try:
             nominal_state = self._evaluate_forward_with_do(graph, dag, compiled_fns)
+        except UnboundSymbolicConstantError as exc:
+            return _clean_json_val({
+                "status": "ERROR",
+                "error_code": exc.error_code,
+                "seal": "UNSUPPORTED",
+                "system_id": graph.system_id,
+                "node_id": exc.node_id,
+                "unbound_symbols": exc.unbound_symbols,
+                "message": str(exc),
+                "zero_hallucination_verified": True,
+            })
         except (ZeroDivisionError, OverflowError, ValueError) as exc:
             return _clean_json_val({
                 "status": "ERROR",
@@ -1400,7 +1517,19 @@ class ActorDBOracle:
                     })
                 clean_context[k] = fv
 
-        dag, syms, mechanisms, compiled_fns = self._compile_graph_mechanisms(graph)
+        try:
+            dag, syms, mechanisms, compiled_fns = self._compile_graph_mechanisms(graph)
+        except UnboundSymbolicConstantError as exc:
+            return _clean_json_val({
+                "status": "ERROR",
+                "error_code": exc.error_code,
+                "seal": "UNSUPPORTED",
+                "system_id": graph.system_id,
+                "node_id": exc.node_id,
+                "unbound_symbols": exc.unbound_symbols,
+                "message": str(exc),
+                "zero_hallucination_verified": True,
+            })
 
         # Construir el grafo mutilado M_{bar{I}} cortando aristas entrantes a cualquier nodo intervenido
         mutilated_dag = nx.DiGraph()
@@ -1462,6 +1591,17 @@ class ActorDBOracle:
             )
             if any(not math.isfinite(v) for v in intervened_state.values()):
                 raise ValueError("Non-finite state value encountered during intervention propagation.")
+        except UnboundSymbolicConstantError as exc:
+            return _clean_json_val({
+                "status": "ERROR",
+                "error_code": exc.error_code,
+                "seal": "UNSUPPORTED",
+                "system_id": graph.system_id,
+                "node_id": exc.node_id,
+                "unbound_symbols": exc.unbound_symbols,
+                "message": str(exc),
+                "zero_hallucination_verified": True,
+            })
         except (ZeroDivisionError, OverflowError, ValueError) as exc:
             return _clean_json_val({
                 "status": "ERROR",
@@ -2035,7 +2175,19 @@ class ActorDBOracle:
                         "zero_hallucination_verified": True,
                     })
 
-        dag, syms, _, compiled_fns = self._compile_graph_mechanisms(graph)
+        try:
+            dag, syms, _, compiled_fns = self._compile_graph_mechanisms(graph)
+        except UnboundSymbolicConstantError as exc:
+            return _clean_json_val({
+                "status": "ERROR",
+                "error_code": exc.error_code,
+                "seal": "UNSUPPORTED",
+                "system_id": graph.system_id,
+                "node_id": exc.node_id,
+                "unbound_symbols": exc.unbound_symbols,
+                "message": str(exc),
+                "zero_hallucination_verified": True,
+            })
         if not nx.is_directed_acyclic_graph(dag):
             cycles = [list(c) for c in nx.simple_cycles(dag)]
             return _clean_json_val({

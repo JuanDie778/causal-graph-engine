@@ -35,7 +35,10 @@ _MATH_FUNC_LOCALS: Dict[str, Any] = {
     "sqrt": sp.sqrt,
     "log": sp.log,
     "log1p": lambda z: sp.log(1 + z),
+    "log10": lambda z: sp.log(z) / sp.log(10),
+    "log2": lambda z: sp.log(z) / sp.log(2),
     "exp": sp.exp,
+    "expm1": lambda z: sp.exp(z) - 1,
     "Abs": sp.Abs,
     "sin": sp.sin,
     "cos": sp.cos,
@@ -44,8 +47,15 @@ _MATH_FUNC_LOCALS: Dict[str, Any] = {
     "sinh": sp.sinh,
     "cosh": sp.cosh,
     "atan": sp.atan,
+    "atan2": sp.atan2,
     "asin": sp.asin,
     "acos": sp.acos,
+    "asinh": sp.asinh,
+    "acosh": sp.acosh,
+    "atanh": sp.atanh,
+    "radians": lambda z: z * sp.pi / 180,
+    "degrees": lambda z: z * 180 / sp.pi,
+    "hypot": lambda a, b: sp.sqrt(a**2 + b**2),
     "And": sp.And,
     "Or": sp.Or,
     "Not": sp.Not,
@@ -69,6 +79,20 @@ def _checked_log(v: float) -> float:
     return math.log(fv)
 
 
+def _checked_log10(v: float) -> float:
+    fv = float(v)
+    if fv <= 0.0:
+        raise ValueError(f"Math domain error: log10({fv}) requires argument > 0")
+    return math.log10(fv)
+
+
+def _checked_log2(v: float) -> float:
+    fv = float(v)
+    if fv <= 0.0:
+        raise ValueError(f"Math domain error: log2({fv}) requires argument > 0")
+    return math.log2(fv)
+
+
 def _checked_log1p(v: float) -> float:
     fv = float(v)
     if fv <= -1.0:
@@ -90,13 +114,31 @@ def _checked_acos(v: float) -> float:
     return math.acos(min(1.0, max(-1.0, fv)))
 
 
+def _checked_acosh(v: float) -> float:
+    fv = float(v)
+    if fv < 1.0 - 1e-13:
+        raise ValueError(f"Math domain error: acosh({fv}) requires argument >= 1")
+    return math.acosh(max(1.0, fv))
+
+
+def _checked_atanh(v: float) -> float:
+    fv = float(v)
+    if fv <= -1.0 or fv >= 1.0:
+        raise ValueError(f"Math domain error: atanh({fv}) requires argument in (-1, 1)")
+    return math.atanh(fv)
+
+
 _SAFE_NUMERIC_MODS: List[Any] = [
     {
         "sqrt": _checked_sqrt,
         "log": _checked_log,
+        "log10": _checked_log10,
+        "log2": _checked_log2,
         "log1p": _checked_log1p,
         "asin": _checked_asin,
         "acos": _checked_acos,
+        "acosh": _checked_acosh,
+        "atanh": _checked_atanh,
     },
     "math",
 ]
@@ -126,13 +168,119 @@ def _extract_identifiers(expr_str: str) -> List[str]:
     if not expr_str:
         return []
     reserved = {
-        "Min", "Max", "Piecewise", "Abs", "sqrt", "log", "log1p", "exp",
-        "sin", "cos", "tan", "tanh", "sinh", "cosh", "atan", "asin", "acos", "pi",
+        "Min", "Max", "Piecewise", "Abs", "sqrt", "log", "log1p", "log10", "log2",
+        "exp", "expm1", "sin", "cos", "tan", "tanh", "sinh", "cosh", "atan", "atan2",
+        "asin", "acos", "asinh", "acosh", "atanh", "radians", "degrees", "hypot", "pi",
         "And", "Or", "Not", "Implies", "True", "False", "and", "or", "not", "sum",
     }
     cleaned = _SCIENTIFIC_NUM_RE.sub(" ", expr_str)
     tokens = re.findall(r"\b[A-Za-z_]\w*\b", cleaned)
     return [t for t in dict.fromkeys(tokens) if t not in reserved]
+
+
+_ALLOWED_SYMBOLIC_FORMULA_TOKENS: Set[str] = (
+    {"pi"}
+    | set(_MATH_FUNC_LOCALS.keys())
+    | {
+        "Min",
+        "Max",
+        "Piecewise",
+        "Eq",
+        "Ne",
+        "Lt",
+        "Le",
+        "Gt",
+        "Ge",
+        "StrictLessThan",
+        "LessThan",
+        "StrictGreaterThan",
+        "GreaterThan",
+        "ITE",
+        "True",
+        "False",
+        "true",
+        "false",
+        "and",
+        "or",
+        "not",
+        "floor",
+        "ceiling",
+        "ceil",
+        "sign",
+        "Mod",
+        "pow",
+        "abs",
+        "min",
+        "max",
+        "Heaviside",
+    }
+)
+
+
+def _has_non_integer_float_pow(expr: sp.Basic) -> bool:
+    return any(isinstance(p.exp, sp.Float) and not float(p.exp).is_integer() for p in expr.atoms(sp.Pow))
+
+
+def _fast_simplify(expr: sp.Expr) -> sp.Expr:
+    """Simplifies algebraic expressions without triggering polynomial/radical GCD blowups on float exponents."""
+    if len(str(expr)) > 400:
+        return sp.factor_terms(expr)
+    if _has_non_integer_float_pow(expr):
+        return sp.factor_terms(expr)
+    return sp.simplify(expr)
+
+
+def _fast_eval_float(expr: sp.Basic, subs_map: Dict[Any, Any], *, chop: bool = False) -> float:
+    """Evaluates a symbolic DAG at float bindings in O(|DAG|) via bottom-up xreplace, avoiding mpf cancellation blowup."""
+    subs_f: Dict[Any, Any] = {
+        k: (v if isinstance(v, sp.Float) else sp.Float(float(v)))
+        for k, v in subs_map.items()
+    }
+    if sp.pi not in subs_f:
+        subs_f[sp.pi] = sp.Float(math.pi)
+    sub_e = expr.xreplace(subs_f)
+    if isinstance(sub_e, (int, float, sp.Float, sp.Integer, sp.Rational)):
+        return float(sub_e)
+    ev = sub_e.evalf(chop=chop) if chop else sub_e.evalf()
+    return float(ev)
+
+
+def _extract_unbound_symbolic_identifiers(
+    expr_str: str,
+    known_nodes: Set[str],
+    local_syms: Dict[str, Any],
+) -> List[str]:
+    """Detects any unbound symbol, unknown function, non-`pi` SymPy singleton (`E`, `I`, `EulerGamma`), or non-finite atom."""
+    if not expr_str or not expr_str.strip():
+        return []
+    unbound: Set[str] = set()
+    cleaned = _SCIENTIFIC_NUM_RE.sub(" ", expr_str)
+    for tok in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", cleaned):
+        if tok not in known_nodes and tok not in _ALLOWED_SYMBOLIC_FORMULA_TOKENS:
+            unbound.add(tok)
+
+    for ev_flag in (True, False):
+        try:
+            parsed = sp.sympify(expr_str, locals=local_syms, evaluate=ev_flag)
+            for s in parsed.free_symbols:
+                if str(s) not in known_nodes:
+                    unbound.add(str(s))
+            for fn_u in parsed.atoms(sp.core.function.AppliedUndef):
+                fn_name = str(fn_u.func)
+                if fn_name not in _ALLOWED_SYMBOLIC_FORMULA_TOKENS and fn_name not in known_nodes:
+                    unbound.add(fn_name)
+            for ns in parsed.atoms(sp.NumberSymbol):
+                if ns is not sp.pi and str(ns) not in known_nodes:
+                    unbound.add(str(ns))
+            if parsed.has(sp.I) and "I" not in known_nodes:
+                unbound.add("I")
+            if parsed.has(sp.oo, -sp.oo, sp.zoo, sp.nan):
+                for bad_atom, bad_lbl in ((sp.oo, "oo"), (-sp.oo, "oo"), (sp.zoo, "zoo"), (sp.nan, "nan")):
+                    if parsed.has(bad_atom):
+                        unbound.add(bad_lbl)
+        except Exception:
+            continue
+    return sorted(unbound)
 
 
 class _AtomicInequality:
@@ -532,6 +680,7 @@ def evaluate_constraint_at_state(
         }
         for fn_name, fn_sym in _MATH_FUNC_LOCALS.items():
             syms_map.setdefault(fn_name, fn_sym)
+        syms_map.setdefault("pi", sp.Symbol("pi", real=True) if pi_is_sym else sp.pi)
 
         clauses, const_truth = _parse_propositional_cnf(expr_str, syms_map)
         compiled_clauses: List[Tuple[List[Any], List[Any]]] = []
@@ -573,7 +722,7 @@ def evaluate_constraint_at_state(
                     for k, val in state.items()
                     if k in s_map and isinstance(s_map[k], sp.Symbol)
                 }
-                v = float(raw_e.evalf(subs=subs_st, chop=True))
+                v = _fast_eval_float(raw_e, subs_st, chop=True)
             except Exception:
                 return False, -math.inf
         if not math.isfinite(v):
@@ -1574,7 +1723,7 @@ def _extract_box_aware_thresholds(
                         other_syms[idx_o]: sp.Float(base_box[str(other_syms[idx_o])][corner[idx_o]])
                         for idx_o in range(len(other_syms))
                     }
-                    rt_val = float(root_expr.evalf(subs=subs_c))
+                    rt_val = _fast_eval_float(root_expr, subs_c)
                     if math.isfinite(rt_val):
                         if other_syms and rt_val != 0.0:
                             pad = max(1e-16, abs(rt_val) * 1e-9)
@@ -2278,15 +2427,21 @@ def _build_symbolic_environment(
         if nid in surr_map or nid in bb_map:
             # Subrogados L3 o cajas negras opacas jamás pueden recibir sello deductivo PROVEN
             unverified_or_opaque.add(nid)
+        known_nodes = set(graph.nodes.keys())
         if node.symbolic_expr:
             try:
-                raw_exprs[nid] = sp.sympify(node.symbolic_expr, locals=local_syms)
+                if _extract_unbound_symbolic_identifiers(node.symbolic_expr, known_nodes, local_syms):
+                    unverified_or_opaque.add(nid)
+                else:
+                    raw_exprs[nid] = sp.sympify(node.symbolic_expr, locals=local_syms)
             except Exception:
                 unverified_or_opaque.add(nid)
         elif nid in surr_map and surr_map[nid].get("surrogate_sympy_expr"):
             try:
-                raw_exprs[nid] = sp.sympify(surr_map[nid]["surrogate_sympy_expr"], locals=local_syms)
+                surr_str = str(surr_map[nid]["surrogate_sympy_expr"])
                 unverified_or_opaque.add(nid)
+                if not _extract_unbound_symbolic_identifiers(surr_str, known_nodes, local_syms):
+                    raw_exprs[nid] = sp.sympify(surr_str, locals=local_syms)
             except Exception:
                 unverified_or_opaque.add(nid)
         elif node.category in ("state", "target"):
@@ -2376,6 +2531,30 @@ def _compute_leaf_bounds(
     return bounds_out, int_domains
 
 
+def _find_unbound_symbolic_nodes(graph: CausalGraph) -> Dict[str, List[str]]:
+    """Detecta nodos cuyas expresiones simbólicas contienen identificadores/constantes libres fuera de `graph.nodes` y `pi`."""
+    known_nodes = set(graph.nodes.keys())
+    local_syms: Dict[str, Any] = {
+        "pi": sp.pi,
+        **_MATH_FUNC_LOCALS,
+        **{nid: sp.Symbol(nid, real=True) for nid in graph.nodes},
+    }
+    surr_map = (graph.metadata or {}).get("blackbox_surrogates", {}) or {}
+    unbound_by_node: Dict[str, List[str]] = {}
+    for nid, node in graph.nodes.items():
+        if node.symbolic_expr:
+            unb = _extract_unbound_symbolic_identifiers(node.symbolic_expr, known_nodes, local_syms)
+            if unb:
+                unbound_by_node[nid] = unb
+        elif nid in surr_map and surr_map[nid].get("surrogate_sympy_expr"):
+            unb_s = _extract_unbound_symbolic_identifiers(
+                str(surr_map[nid]["surrogate_sympy_expr"]), known_nodes, local_syms
+            )
+            if unb_s:
+                unbound_by_node[nid] = unb_s
+    return unbound_by_node
+
+
 def _collect_unsimplified_leaf_expr(
     graph: CausalGraph,
     dag: nx.DiGraph,
@@ -2383,12 +2562,15 @@ def _collect_unsimplified_leaf_expr(
     local_syms: Dict[str, Any],
 ) -> Dict[str, sp.Expr]:
     """Construye expresiones sustituidas con `evaluate=False` para detectar polos `0/0` antes de simplificación."""
+    known_nodes = set(graph.nodes.keys())
     raw_unsimp: Dict[str, sp.Expr] = {}
     for nid, node in graph.nodes.items():
         if node.symbolic_expr:
             try:
+                if _extract_unbound_symbolic_identifiers(node.symbolic_expr, known_nodes, local_syms):
+                    continue
                 e_u = sp.sympify(node.symbolic_expr, locals=local_syms, evaluate=False)
-                if isinstance(e_u, sp.Expr):
+                if isinstance(e_u, sp.Expr) and all(str(s) in graph.nodes for s in e_u.free_symbols):
                     raw_unsimp[nid] = e_u
             except Exception:
                 pass
@@ -2642,6 +2824,26 @@ def _prove_single_expression(
         or (isinstance(graph.nodes[nid].fidelity, dict) and not graph.nodes[nid].fidelity.get("verified", True))
     )
     has_callable = getattr(graph, "_blackbox_callables", {}) or {}
+    unbound_map = {
+        nid: syms_u
+        for nid, syms_u in _find_unbound_symbolic_nodes(graph).items()
+        if nid in relevant_nodes and nid not in has_callable
+    }
+    if unbound_map:
+        return _clean_json_val({
+            "status": "ERROR",
+            "error_code": "UNBOUND_SYMBOLIC_IDENTIFIER",
+            "seal": "UNSUPPORTED",
+            "invariant_expr": invariant_expr,
+            "constraint_id": constraint_id_label,
+            "is_valid": None,
+            "unbound_symbols": unbound_map,
+            "message": (
+                f"Symbolic mechanism(s) contain unbound free symbol(s) outside graph.nodes: {unbound_map}. "
+                f"Refusing PROVEN/evaluation to prevent silent zero-substitution."
+            ),
+            "zero_hallucination_verified": True,
+        })
     hard_blocked = [nid for nid in relevant_unverified if nid not in has_callable and nid not in raw_exprs]
     if relevant_unverified and (hard_blocked or (isinstance(fid_rep, dict) and not fid_rep.get("verified", True))):
         return _clean_json_val({
@@ -3146,6 +3348,7 @@ def _prove_single_expression(
     proof_methods_used: List[str] = []
     worst_violation_observed = -math.inf
     feasible_samples_checked = 0
+    base_domain_eval_ok = 0
     vacuously_true_any = False
     encountered_singularity_pole: Optional[str] = None
     encountered_singularity_kind: Optional[str] = None
@@ -3252,7 +3455,7 @@ def _prove_single_expression(
                 for g_expr, g_kind, g_branch_reqs in _clause_raw_guards:
                     branch_active = True
                     for br_e, br_k in g_branch_reqs:
-                        bv = float(br_e.evalf(subs=subs_cand))
+                        bv = _fast_eval_float(br_e, subs_cand)
                         if not math.isfinite(bv):
                             break
                         if br_k == "ineq" and bv > 1e-13:
@@ -3266,7 +3469,7 @@ def _prove_single_expression(
                             break
                     if not branch_active:
                         continue
-                    gv = float(g_expr.evalf(subs=subs_cand))
+                    gv = _fast_eval_float(g_expr, subs_cand)
                     if not math.isfinite(gv):
                         return None
                     if g_kind == "denom_zero" and abs(gv) <= 1e-14:
@@ -3367,7 +3570,7 @@ def _prove_single_expression(
                 viol_leaf = q_leaf.expr
                 if not viol_leaf.has(sp.Piecewise, sp.Min, sp.Max, sp.Abs):
                     try:
-                        simp = sp.simplify(viol_leaf)
+                        simp = _fast_simplify(viol_leaf)
                         if simp.is_Number:
                             ok_const, num_v = _is_const_satisfied(simp, q_leaf.strict, q_leaf.raw)
                             if ok_const:
@@ -3535,6 +3738,7 @@ def _prove_single_expression(
                 full_st_pt = _is_point_in_base_domain(pt)
                 if full_st_pt is None:
                     continue
+                base_domain_eval_ok += 1
                 # Verificar antecedentes para contabilizar muestras del subdominio activo
                 ants_ok = True
                 for a_o, _a_l, fs_a, fn_a in ant_evals:
@@ -3667,6 +3871,23 @@ def _prove_single_expression(
             resp_proven["vacuously_true"] = True
         return _clean_json_val(resp_proven)
 
+    if not all_clauses_proven and base_domain_eval_ok == 0:
+        return _clean_json_val({
+            "status": "UNSUPPORTED",
+            "error_code": "DOMAIN_SINGULARITY",
+            "seal": "UNSUPPORTED",
+            "proof_method": "epistemic_honesty_gate",
+            "invariant_expr": invariant_expr,
+            "constraint_id": constraint_id_label,
+            "is_valid": None,
+            "n_samples_evaluated": 0,
+            "reason": (
+                "Zero admissible domain sample points evaluated finitely across graph mechanisms; "
+                "refusing vacuous SAMPLED_VERIFIED seal."
+            ),
+            "zero_hallucination_verified": True,
+        })
+
     return _clean_json_val({
         "status": "SAMPLED_VERIFIED",
         "seal": "SAMPLED_VERIFIED",
@@ -3718,6 +3939,26 @@ def _prove_entire_system(
     n_samples: int,
 ) -> Dict[str, Any]:
     """Audita y verifica toda la suite de invariantes C del sistema y la factibilidad conjunta."""
+    has_callable_all = getattr(graph, "_blackbox_callables", {}) or {}
+    unbound_all = {
+        nid: syms_u
+        for nid, syms_u in _find_unbound_symbolic_nodes(graph).items()
+        if nid not in has_callable_all
+    }
+    if unbound_all:
+        return _clean_json_val({
+            "status": "ERROR",
+            "error_code": "UNBOUND_SYMBOLIC_IDENTIFIER",
+            "seal": "UNSUPPORTED",
+            "system_id": graph.system_id,
+            "unbound_symbols": unbound_all,
+            "message": (
+                f"Graph contains symbolic mechanism(s) with unbound free symbol(s) outside graph.nodes: {unbound_all}."
+            ),
+            "invariants": {},
+            "zero_hallucination_verified": True,
+        })
+
     results: Dict[str, Any] = {}
     falsified_ids: List[str] = []
     unsupported_ids: List[str] = []
