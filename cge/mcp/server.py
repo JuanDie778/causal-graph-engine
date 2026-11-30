@@ -13,7 +13,7 @@ import concurrent.futures
 import contextlib
 import sys
 import threading
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Literal, Optional
 
 from mcp.server.fastmcp import FastMCP
 
@@ -121,9 +121,11 @@ def create_mcp_server(
     @server.tool(
         name="cge_trace",
         description=(
-            "Trace causal lineage toward a target actor, compute exact symbolic and numeric total derivatives "
-            "(dTarget/dSource) and dimensionless elasticities, rank control levers, and detect dead actors "
-            "(T1-A structural orphans, T1-B algebraic path cancellations, T1-C disconnected controls)."
+            "Trace causal lineage toward a target actor, identify Lengauer-Tarjan structural dominator bottlenecks "
+            "(`structural_bottlenecks`), compute exact symbolic and numeric total derivatives (dTarget/dSource) and "
+            "dimensionless elasticities, rank control levers, and detect dead actors with explicit epistemic status "
+            "(`PROVEN_DEAD` vs `ABSTAIN_OPAQUE_CONE`). Pass `mode='spine'` (and optional `max_depth`) on large graphs "
+            "to retrieve the compact critical causal skeleton with payload compression telemetry."
         ),
     )
     async def cge_trace(
@@ -132,6 +134,8 @@ def create_mcp_server(
         top_k_paths: int = 5,
         source_path: Optional[str] = None,
         graph_data: Optional[Dict[str, Any]] = None,
+        mode: Literal["full", "spine"] = "full",
+        max_depth: Optional[int] = None,
     ) -> Dict[str, Any]:
         return await _run_oracle_tool(
             lambda: oracle.trace(
@@ -140,6 +144,8 @@ def create_mcp_server(
                 top_k_paths=top_k_paths,
                 source_path=source_path,
                 graph_data=graph_data,
+                mode=mode,
+                max_depth=max_depth,
             )
         )
 
@@ -249,6 +255,8 @@ def cge_trace(
     top_k_paths: int = 5,
     source_path: Optional[str] = None,
     graph_data: Optional[Dict[str, Any]] = None,
+    mode: Literal["full", "spine"] = "full",
+    max_depth: Optional[int] = None,
 ) -> Dict[str, Any]:
     return default_oracle.trace(
         target_id=target_id,
@@ -256,6 +264,8 @@ def cge_trace(
         top_k_paths=top_k_paths,
         source_path=source_path,
         graph_data=graph_data,
+        mode=mode,
+        max_depth=max_depth,
     )
 
 

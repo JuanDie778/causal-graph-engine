@@ -1363,13 +1363,15 @@ class CausalDiffEngine:
             tr_b = self._oracle.trace(graph_data=base_graph)
             if tr_b.get("status") == "OK":
                 for d in tr_b.get("dead_nodes", []):
-                    base_dead_map[d["node"]] = d
+                    if d.get("epistemic_status", "PROVEN_DEAD") == "PROVEN_DEAD":
+                        base_dead_map[d["node"]] = d
 
         if head_is_dag and head_graph.nodes:
             tr_h = self._oracle.trace(graph_data=head_graph)
             if tr_h.get("status") == "OK":
                 for d in tr_h.get("dead_nodes", []):
-                    head_dead_map[d["node"]] = d
+                    if d.get("epistemic_status", "PROVEN_DEAD") == "PROVEN_DEAD":
+                        head_dead_map[d["node"]] = d
 
         added_dead_nodes: List[Dict[str, Any]] = []
         for nid in sorted(set(head_dead_map.keys()) - set(base_dead_map.keys())):
