@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from benchmark.field_bench.e3_replay import (
     PROVENANCE_PATH,
     run_live_corpus_audit,
@@ -182,6 +184,12 @@ class TestGenericCausalDiffZeroConfigUpgrades:
 
 
 class TestVanguardE3HistoricalGitReplay:
+    def test_replay_fixture_provenance_integrity(self):
+        prov = verify_fixture_provenance(PROVENANCE_PATH)
+        assert prov["status"] == "OK"
+        assert prov["cases_count"] >= 8
+
+    @pytest.mark.slow
     def test_provenance_and_offline_historical_replays(self, capsys):
         prov = verify_fixture_provenance(PROVENANCE_PATH)
         assert prov["status"] == "OK"
@@ -225,6 +233,7 @@ class TestVanguardE3HistoricalGitReplay:
 
 
 class TestVanguardE3LiveCorpusAudit:
+    @pytest.mark.slow
     def test_all_live_findings_verified_and_frozen_corpus_untouched(self):
         findings = run_live_corpus_audit()
         assert len(findings) == 11
