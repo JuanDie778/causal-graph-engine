@@ -1,0 +1,374 @@
+{
+  "schema_version": "1.0",
+  "pkg_id": "episia",
+  "domain": "epidemiology_biostatistics_compartmental",
+  "upstream_repo": "Xcept-Health/episia",
+  "upstream_url": "https://github.com/Xcept-Health/episia",
+  "commit_sha": "2ded9c4b9285ded345ed0f16c15220b0985196a1",
+  "commit_date": "2026-07-11T17:07:01Z",
+  "spdx_license": "MIT",
+  "license_file": "LICENSE.txt",
+  "license_sha256": "2e441abfdaf1dcf81cbf32e6bfcbf74a3c4336571e55bb521d783b6aaec4f081",
+  "package_subdir": "src/episia",
+  "import_root": "src",
+  "top_module": "episia",
+  "upstream_test_files_count": 22,
+  "inclusion_rule": "Verbatim extraction from commit tarball 2ded9c4b9285ded345ed0f16c15220b0985196a1: all blobs under 'src/episia/' plus root files ['LICENSE.txt', 'README.md', 'pyproject.toml', 'setup.py', 'requirements.txt', 'CITATION.cff']. Zero source modifications (Anti-Goodhart Rule, docs/07 §2.2).",
+  "total_files": 72,
+  "total_py_files": 63,
+  "py_files_sha256": {
+    "setup.py": "4545fe9ef29e2f40fa8e06360a3da9ed702cb9f2ed9a817c7512d95be0c3c327",
+    "src/episia/__init__.py": "51cfa50c949606f413eaff309927d439d5664a40d1690c099ab5c74fc70ad959",
+    "src/episia/__main__.py": "34e24ce42423dfc9101881e10cb94e8437016776e468fcd0d2d4e8c729aeae1a",
+    "src/episia/api/__init__.py": "854f9fb421b5878175b997a9a891fd633a9da012f5e01d7d175c2cdd15fec52d",
+    "src/episia/api/reporting.py": "b5f932b8267b1228ee15d35c48609feaf65cbe80b87786e4a9d98e0f51cf3f4b",
+    "src/episia/api/results.py": "c73c6ac461719d61c9f4806ee033df794fde5c13e4bf775ee920b4db7c354d7c",
+    "src/episia/api/unified.py": "7cdde36b99686f13e24ff99ec88ba1a472b0a5c23aa17bdda8afb04ae75323dd",
+    "src/episia/compatibility/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "src/episia/compatibility/common_formats.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "src/episia/compatibility/openepi.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "src/episia/compatibility/repitools.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "src/episia/core/__init__.py": "ca4d174fea019e8319dca631d9b6d57003dd56061e843bd96dbf0a3c006fc779",
+    "src/episia/core/calculator.py": "e8a440bc19172e8a529e3e5b693b413fb1337bd8bc81a467b21857f3886a744e",
+    "src/episia/core/constants.py": "89ce07f8dd5df71d5e53549b1c024acdc214b5022f03a28f732962f32c66f438",
+    "src/episia/core/exceptions.py": "cd43b7f5a2b5d44775d4c21445071ea75f6ade4d60238ec5d0030c10e7530694",
+    "src/episia/core/utilities.py": "0e70a8cbbdb05223c2264692967fa8e2aa6b2b920d70ff270160ca95050765cc",
+    "src/episia/core/validator.py": "040965a073d8612223d6711188344b72429a13d2aecc8f8257c761209207b432",
+    "src/episia/data/__init__.py": "bdb5ef77027281c47df59c21bc1aba4a9f56f42d6469c212d6497de697fec241",
+    "src/episia/data/dataset.py": "d5b8621365a12d2579d5ff59c8652c13743b5dc8577bdf95a2dd784e6af7273b",
+    "src/episia/data/io.py": "be57b9cf87e929a009275e12315483b8195318b455414f582469f918cfa88aeb",
+    "src/episia/data/surveillance.py": "ce9acfb2a7e6e12b601e6e86c0603c63c8f2f08dd0351f6d138226478466a0f5",
+    "src/episia/data/transformers.py": "f6087a9a2237a50d5bc4d67a6b5f811395f78a65eea5c7d486be1a8f0c9132cb",
+    "src/episia/data/types.py": "e25d5df96501b66531aa9d10a067cdaf702dd1ddcf418b07a92264946028cf7f",
+    "src/episia/dhis2/__init__.py": "cdabe3e0549ab8076047e61d11646c3574de822298a671fd32dd776a52b9c6f9",
+    "src/episia/dhis2/adapter.py": "f2e76da14fa964e500b6b822e3e1ae1acbb767615d56290db6963f6db06f8d61",
+    "src/episia/dhis2/client.py": "2a97db7ade8dd375c7544f17b66f19110f957c3be78ff51a681ca9a3a32f395f",
+    "src/episia/dhis2/constants.py": "42a46d17b76569563fba63f7039a9e62f4ae1238650da3e789f9ed45ee37a69e",
+    "src/episia/dhis2/periods.py": "d942b27ef7597550e6602265ae1d6c6c1a6849f0cb2b99a72cd03af52ca0f400",
+    "src/episia/models/__init__.py": "214eba9bac0075d431e56c5aa3a3302610f37b33e8339c48262651344842696a",
+    "src/episia/models/base.py": "97621dfed43f26e076810bf8036abb5bba450d77aef8762997f37e70f7abaa55",
+    "src/episia/models/calibration.py": "0446b52e6a115f6de919030a60496e37f356ddfe70e760a3c0c67ee2ee9249b3",
+    "src/episia/models/parameters.py": "2506a0f259d6b1461a2e4597b19c56431019aeb87133838f9702b5fa11f842d0",
+    "src/episia/models/scenarios.py": "f1fb5c48e395f1d11576421d7937dcad4af3753267919e4085fc34865fd06132",
+    "src/episia/models/seir.py": "6bcc3934b97a63e5ae47d83c5df6a20f3470e478b6689a051f73e51174709e88",
+    "src/episia/models/seird.py": "0ea74dff42f145574fd93e52b9448eee7bb46a6e9447f6d7ec4b10eacf885219",
+    "src/episia/models/sensitivity.py": "5fe5baf3a69f967cbe6625baf1528c6dc7fc184e065202ea85769fb74b3acce5",
+    "src/episia/models/sir.py": "2994c4503505a98df46e04f71d2bcd54c8b27d713742928af1e54999714b1fbe",
+    "src/episia/models/solver.py": "d56410942496d31178499cde84be6e12f38abcbce0a5701a94301e5627a8c4b3",
+    "src/episia/simulation/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "src/episia/simulation/networks.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "src/episia/simulation/outbreak.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "src/episia/simulation/spatial.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "src/episia/stats/__init__.py": "a9f53189ec91c3645c661dd6a345cae2dfcb7afe0b72411a5c13865ff4ab181b",
+    "src/episia/stats/contingency.py": "36aadd5260d842377df1735dde1e9a89b0005696ee994ce5e84963a987720baa",
+    "src/episia/stats/descriptive.py": "d1d8b1177b8f8a8e9ca9e969f90434a0503e1866ae309bd25d5280f782a57933",
+    "src/episia/stats/diagnostic.py": "75530b03f2ae6cdd6b1613e9848df25a4cfd31bd4e1963664722047b9e84a8f5",
+    "src/episia/stats/regression.py": "0f0b16d9eb148a9591a57221d8fb6663b3933485b3f308c541f76ede65490202",
+    "src/episia/stats/samplesize.py": "1e12c641bb1be4e54c1aba98fb3909b7713f96ed9048f00bb6d921a6de2b12b5",
+    "src/episia/stats/stratified.py": "99b611e49d302a846af940733259fa841396bc04a66229e7acbacab0eb436a1f",
+    "src/episia/stats/time_series.py": "935602b4c9ab0ef9d44460fcd1e27291392672aee366a2f16259e877750ec0cb",
+    "src/episia/viz/__init__.py": "78a36a40f89bbc44e4fa4c8c4b01e57867b3b65fb202d472ed921ab1a8315b96",
+    "src/episia/viz/contingency_plot.py": "23df29475c10772922e5d4121a7145fa93ce2953cceb736497ef454a9ff161a0",
+    "src/episia/viz/curves.py": "938ac31b90f91a7fa080bf75db6149c81d445cb0c528b2e75300e4d2db27b22d",
+    "src/episia/viz/forest.py": "4bb8a29d3ee547ec1d291ad37aa8999f1cd794f641a87e8ff546469435ced140",
+    "src/episia/viz/plotters/__init__.py": "5fc4748cfe0ee2eb37313e046e12e7ab978c80a49aae22cf217a31c65b891a1a",
+    "src/episia/viz/plotters/base_plotter.py": "1bb6ef1ded494b9463bdce277fc8100d1082c65c816858d1cc70507e40306ad7",
+    "src/episia/viz/plotters/browser_plotter.py": "309326f15c43583addb4387824363808073ec21f0fbb9122970836cf584ef1e1",
+    "src/episia/viz/plotters/mpl_plotter.py": "f8d00330324a81314cc6ee92720d6d40d72214218de686fa01175de184137d4d",
+    "src/episia/viz/plotters/plotly_plotter.py": "b54853346a1a5dc66269ca011071fcc9f7500dd3701e15bac777115ab007dc24",
+    "src/episia/viz/roc.py": "e1cc723b529db19cd6dee6288c350c8023ef470f0559b04d6b539710d1e3d5f9",
+    "src/episia/viz/themes/__init__.py": "568653b7296e6fcbc9e09d879f10d1f42e53ab4d62136b90e9eba0585a901b57",
+    "src/episia/viz/themes/registry.py": "962b090a256acea1f9f52bcca05a0f105243f2ef3e6d159122f2acd88c552414",
+    "src/episia/viz/utils.py": "8a84f85a55d1b0d5805acc9d0ad655d675b6bb8cffbedf7cc700ec12b0ff7587"
+  },
+  "files": {
+    "CITATION.cff": {
+      "sha256": "946e77d7e8c38c90eac78624468422caf16339e959c932b5c13efe476c3f981e",
+      "bytes": 504
+    },
+    "LICENSE.txt": {
+      "sha256": "2e441abfdaf1dcf81cbf32e6bfcbf74a3c4336571e55bb521d783b6aaec4f081",
+      "bytes": 1069
+    },
+    "pyproject.toml": {
+      "sha256": "9359ab139503588937db256f50eb2c19c7a82d77c298fd8ddb5a511645a309d5",
+      "bytes": 240
+    },
+    "README.md": {
+      "sha256": "57efbe4a154e5ca4bca09c6dfe94594e4b3afff7ad99efff8e7a0f904fcb2cda",
+      "bytes": 18587
+    },
+    "requirements.txt": {
+      "sha256": "7900d72806b5a65ef8ba2ac371857725ac49f304b53400f8b572f2a10c9d6e3b",
+      "bytes": 30
+    },
+    "setup.py": {
+      "sha256": "4545fe9ef29e2f40fa8e06360a3da9ed702cb9f2ed9a817c7512d95be0c3c327",
+      "bytes": 5145
+    },
+    "src/episia/__init__.py": {
+      "sha256": "51cfa50c949606f413eaff309927d439d5664a40d1690c099ab5c74fc70ad959",
+      "bytes": 4314
+    },
+    "src/episia/__main__.py": {
+      "sha256": "34e24ce42423dfc9101881e10cb94e8437016776e468fcd0d2d4e8c729aeae1a",
+      "bytes": 8551
+    },
+    "src/episia/api/__init__.py": {
+      "sha256": "854f9fb421b5878175b997a9a891fd633a9da012f5e01d7d175c2cdd15fec52d",
+      "bytes": 1163
+    },
+    "src/episia/api/reporting.py": {
+      "sha256": "b5f932b8267b1228ee15d35c48609feaf65cbe80b87786e4a9d98e0f51cf3f4b",
+      "bytes": 22725
+    },
+    "src/episia/api/results.py": {
+      "sha256": "c73c6ac461719d61c9f4806ee033df794fde5c13e4bf775ee920b4db7c354d7c",
+      "bytes": 25692
+    },
+    "src/episia/api/unified.py": {
+      "sha256": "7cdde36b99686f13e24ff99ec88ba1a472b0a5c23aa17bdda8afb04ae75323dd",
+      "bytes": 5804
+    },
+    "src/episia/compatibility/__init__.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "src/episia/compatibility/common_formats.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "src/episia/compatibility/openepi.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "src/episia/compatibility/repitools.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "src/episia/core/__init__.py": {
+      "sha256": "ca4d174fea019e8319dca631d9b6d57003dd56061e843bd96dbf0a3c006fc779",
+      "bytes": 4455
+    },
+    "src/episia/core/calculator.py": {
+      "sha256": "e8a440bc19172e8a529e3e5b693b413fb1337bd8bc81a467b21857f3886a744e",
+      "bytes": 11097
+    },
+    "src/episia/core/constants.py": {
+      "sha256": "89ce07f8dd5df71d5e53549b1c024acdc214b5022f03a28f732962f32c66f438",
+      "bytes": 6758
+    },
+    "src/episia/core/exceptions.py": {
+      "sha256": "cd43b7f5a2b5d44775d4c21445071ea75f6ade4d60238ec5d0030c10e7530694",
+      "bytes": 3757
+    },
+    "src/episia/core/utilities.py": {
+      "sha256": "0e70a8cbbdb05223c2264692967fa8e2aa6b2b920d70ff270160ca95050765cc",
+      "bytes": 19404
+    },
+    "src/episia/core/validator.py": {
+      "sha256": "040965a073d8612223d6711188344b72429a13d2aecc8f8257c761209207b432",
+      "bytes": 11948
+    },
+    "src/episia/data/__init__.py": {
+      "sha256": "bdb5ef77027281c47df59c21bc1aba4a9f56f42d6469c212d6497de697fec241",
+      "bytes": 546
+    },
+    "src/episia/data/dataset.py": {
+      "sha256": "d5b8621365a12d2579d5ff59c8652c13743b5dc8577bdf95a2dd784e6af7273b",
+      "bytes": 14386
+    },
+    "src/episia/data/io.py": {
+      "sha256": "be57b9cf87e929a009275e12315483b8195318b455414f582469f918cfa88aeb",
+      "bytes": 6838
+    },
+    "src/episia/data/surveillance.py": {
+      "sha256": "ce9acfb2a7e6e12b601e6e86c0603c63c8f2f08dd0351f6d138226478466a0f5",
+      "bytes": 27099
+    },
+    "src/episia/data/transformers.py": {
+      "sha256": "f6087a9a2237a50d5bc4d67a6b5f811395f78a65eea5c7d486be1a8f0c9132cb",
+      "bytes": 10311
+    },
+    "src/episia/data/types.py": {
+      "sha256": "e25d5df96501b66531aa9d10a067cdaf702dd1ddcf418b07a92264946028cf7f",
+      "bytes": 12018
+    },
+    "src/episia/dhis2/__init__.py": {
+      "sha256": "cdabe3e0549ab8076047e61d11646c3574de822298a671fd32dd776a52b9c6f9",
+      "bytes": 748
+    },
+    "src/episia/dhis2/adapter.py": {
+      "sha256": "f2e76da14fa964e500b6b822e3e1ae1acbb767615d56290db6963f6db06f8d61",
+      "bytes": 6156
+    },
+    "src/episia/dhis2/client.py": {
+      "sha256": "2a97db7ade8dd375c7544f17b66f19110f957c3be78ff51a681ca9a3a32f395f",
+      "bytes": 12194
+    },
+    "src/episia/dhis2/constants.py": {
+      "sha256": "42a46d17b76569563fba63f7039a9e62f4ae1238650da3e789f9ed45ee37a69e",
+      "bytes": 1263
+    },
+    "src/episia/dhis2/periods.py": {
+      "sha256": "d942b27ef7597550e6602265ae1d6c6c1a6849f0cb2b99a72cd03af52ca0f400",
+      "bytes": 5018
+    },
+    "src/episia/models/__init__.py": {
+      "sha256": "214eba9bac0075d431e56c5aa3a3302610f37b33e8339c48262651344842696a",
+      "bytes": 1944
+    },
+    "src/episia/models/base.py": {
+      "sha256": "97621dfed43f26e076810bf8036abb5bba450d77aef8762997f37e70f7abaa55",
+      "bytes": 6281
+    },
+    "src/episia/models/calibration.py": {
+      "sha256": "0446b52e6a115f6de919030a60496e37f356ddfe70e760a3c0c67ee2ee9249b3",
+      "bytes": 7729
+    },
+    "src/episia/models/parameters.py": {
+      "sha256": "2506a0f259d6b1461a2e4597b19c56431019aeb87133838f9702b5fa11f842d0",
+      "bytes": 7932
+    },
+    "src/episia/models/scenarios.py": {
+      "sha256": "f1fb5c48e395f1d11576421d7937dcad4af3753267919e4085fc34865fd06132",
+      "bytes": 6333
+    },
+    "src/episia/models/seir.py": {
+      "sha256": "6bcc3934b97a63e5ae47d83c5df6a20f3470e478b6689a051f73e51174709e88",
+      "bytes": 3284
+    },
+    "src/episia/models/seird.py": {
+      "sha256": "0ea74dff42f145574fd93e52b9448eee7bb46a6e9447f6d7ec4b10eacf885219",
+      "bytes": 4343
+    },
+    "src/episia/models/sensitivity.py": {
+      "sha256": "5fe5baf3a69f967cbe6625baf1528c6dc7fc184e065202ea85769fb74b3acce5",
+      "bytes": 24998
+    },
+    "src/episia/models/sir.py": {
+      "sha256": "2994c4503505a98df46e04f71d2bcd54c8b27d713742928af1e54999714b1fbe",
+      "bytes": 2655
+    },
+    "src/episia/models/solver.py": {
+      "sha256": "d56410942496d31178499cde84be6e12f38abcbce0a5701a94301e5627a8c4b3",
+      "bytes": 4660
+    },
+    "src/episia/simulation/__init__.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "src/episia/simulation/networks.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "src/episia/simulation/outbreak.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "src/episia/simulation/spatial.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    "src/episia/stats/__init__.py": {
+      "sha256": "a9f53189ec91c3645c661dd6a345cae2dfcb7afe0b72411a5c13865ff4ab181b",
+      "bytes": 4371
+    },
+    "src/episia/stats/contingency.py": {
+      "sha256": "36aadd5260d842377df1735dde1e9a89b0005696ee994ce5e84963a987720baa",
+      "bytes": 23125
+    },
+    "src/episia/stats/descriptive.py": {
+      "sha256": "d1d8b1177b8f8a8e9ca9e969f90434a0503e1866ae309bd25d5280f782a57933",
+      "bytes": 18817
+    },
+    "src/episia/stats/diagnostic.py": {
+      "sha256": "75530b03f2ae6cdd6b1613e9848df25a4cfd31bd4e1963664722047b9e84a8f5",
+      "bytes": 17554
+    },
+    "src/episia/stats/regression.py": {
+      "sha256": "0f0b16d9eb148a9591a57221d8fb6663b3933485b3f308c541f76ede65490202",
+      "bytes": 22487
+    },
+    "src/episia/stats/samplesize.py": {
+      "sha256": "1e12c641bb1be4e54c1aba98fb3909b7713f96ed9048f00bb6d921a6de2b12b5",
+      "bytes": 22098
+    },
+    "src/episia/stats/stratified.py": {
+      "sha256": "99b611e49d302a846af940733259fa841396bc04a66229e7acbacab0eb436a1f",
+      "bytes": 15167
+    },
+    "src/episia/stats/time_series.py": {
+      "sha256": "935602b4c9ab0ef9d44460fcd1e27291392672aee366a2f16259e877750ec0cb",
+      "bytes": 16905
+    },
+    "src/episia/viz/__init__.py": {
+      "sha256": "78a36a40f89bbc44e4fa4c8c4b01e57867b3b65fb202d472ed921ab1a8315b96",
+      "bytes": 2492
+    },
+    "src/episia/viz/contingency_plot.py": {
+      "sha256": "23df29475c10772922e5d4121a7145fa93ce2953cceb736497ef454a9ff161a0",
+      "bytes": 5946
+    },
+    "src/episia/viz/curves.py": {
+      "sha256": "938ac31b90f91a7fa080bf75db6149c81d445cb0c528b2e75300e4d2db27b22d",
+      "bytes": 16237
+    },
+    "src/episia/viz/forest.py": {
+      "sha256": "4bb8a29d3ee547ec1d291ad37aa8999f1cd794f641a87e8ff546469435ced140",
+      "bytes": 11185
+    },
+    "src/episia/viz/plotters/__init__.py": {
+      "sha256": "5fc4748cfe0ee2eb37313e046e12e7ab978c80a49aae22cf217a31c65b891a1a",
+      "bytes": 1888
+    },
+    "src/episia/viz/plotters/base_plotter.py": {
+      "sha256": "1bb6ef1ded494b9463bdce277fc8100d1082c65c816858d1cc70507e40306ad7",
+      "bytes": 13837
+    },
+    "src/episia/viz/plotters/browser_plotter.py": {
+      "sha256": "309326f15c43583addb4387824363808073ec21f0fbb9122970836cf584ef1e1",
+      "bytes": 3306
+    },
+    "src/episia/viz/plotters/mpl_plotter.py": {
+      "sha256": "f8d00330324a81314cc6ee92720d6d40d72214218de686fa01175de184137d4d",
+      "bytes": 23979
+    },
+    "src/episia/viz/plotters/plotly_plotter.py": {
+      "sha256": "b54853346a1a5dc66269ca011071fcc9f7500dd3701e15bac777115ab007dc24",
+      "bytes": 31468
+    },
+    "src/episia/viz/roc.py": {
+      "sha256": "e1cc723b529db19cd6dee6288c350c8023ef470f0559b04d6b539710d1e3d5f9",
+      "bytes": 9076
+    },
+    "src/episia/viz/themes/__init__.py": {
+      "sha256": "568653b7296e6fcbc9e09d879f10d1f42e53ab4d62136b90e9eba0585a901b57",
+      "bytes": 848
+    },
+    "src/episia/viz/themes/colorblind.mplstyle": {
+      "sha256": "f3ced6a2023d67eaf863bb1c5cf5c2225e7ba258f1d83d4e9838e4423a41454a",
+      "bytes": 379
+    },
+    "src/episia/viz/themes/dark.mplstyle": {
+      "sha256": "a557e2d7d262628331ba279bbde98178c438b73321e24c6a4ab24a5efacb3e2a",
+      "bytes": 264
+    },
+    "src/episia/viz/themes/minimal.mplstyle": {
+      "sha256": "2f2d735812ab3d501b512acb22cc6e79647f8283bf172a759b5b6cf6af893bcd",
+      "bytes": 379
+    },
+    "src/episia/viz/themes/registry.py": {
+      "sha256": "962b090a256acea1f9f52bcca05a0f105243f2ef3e6d159122f2acd88c552414",
+      "bytes": 7113
+    },
+    "src/episia/viz/themes/scientific.mplstyle": {
+      "sha256": "2a34f29853be7b6715dab1d489bc023b06477c94dd9dab5730272451392227e6",
+      "bytes": 401
+    },
+    "src/episia/viz/utils.py": {
+      "sha256": "8a84f85a55d1b0d5805acc9d0ad655d675b6bb8cffbedf7cc700ec12b0ff7587",
+      "bytes": 4301
+    }
+  }
+}

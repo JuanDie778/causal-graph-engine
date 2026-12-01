@@ -1,0 +1,65 @@
+{
+  "schema_version": "1.0",
+  "pkg_id": "amortization",
+  "domain": "finance_loans_annuities",
+  "upstream_repo": "roniemartinez/amortization",
+  "upstream_url": "https://github.com/roniemartinez/amortization",
+  "commit_sha": "5bf185b2c2fc0edcefdbd96a9b55fa382ddf2e62",
+  "commit_date": "2026-11-10T01:44:34Z",
+  "spdx_license": "MIT",
+  "license_file": "LICENSE",
+  "license_sha256": "c662350c2e452db7da04c525a493869ba17bb93a1be7d21a1013d6ab42b3d7fe",
+  "package_subdir": "amortization",
+  "import_root": ".",
+  "top_module": "amortization",
+  "upstream_test_files_count": 1,
+  "inclusion_rule": "Verbatim extraction from commit tarball 5bf185b2c2fc0edcefdbd96a9b55fa382ddf2e62: all blobs under 'amortization/' plus root files ['LICENSE', 'README.md', 'pyproject.toml']. Zero source modifications (Anti-Goodhart Rule, docs/07 §2.2).",
+  "total_files": 9,
+  "total_py_files": 6,
+  "py_files_sha256": {
+    "amortization/__init__.py": "35dcde9ee7dc53c2073962bd8a7f4b09b6aa83bc68842f55b3b4173b1f0610f2",
+    "amortization/amortize.py": "62f5dd79ba2ff166ac1f298573f651bf1f07700a48f2298643cc9c5df2ef0c68",
+    "amortization/amount.py": "ddcac4c2ba16a836d9bc8eab82c854da9cb5f45b1dad1f8c291225518c4cd56f",
+    "amortization/enums.py": "d971172b5f055bfee0f8eb6fa834513055c1d06b15ab103be5832d9771627376",
+    "amortization/period.py": "5942081351c15749ca0b8ba32b0c70720530c98a0a708bc33c9076d479e8de16",
+    "amortization/schedule.py": "f7fa8c3c65a2192071eed7c9c6b19dc2052a4aa78584b9b8a28a67e8dc8deb71"
+  },
+  "files": {
+    "amortization/__init__.py": {
+      "sha256": "35dcde9ee7dc53c2073962bd8a7f4b09b6aa83bc68842f55b3b4173b1f0610f2",
+      "bytes": 402
+    },
+    "amortization/amortize.py": {
+      "sha256": "62f5dd79ba2ff166ac1f298573f651bf1f07700a48f2298643cc9c5df2ef0c68",
+      "bytes": 3534
+    },
+    "amortization/amount.py": {
+      "sha256": "ddcac4c2ba16a836d9bc8eab82c854da9cb5f45b1dad1f8c291225518c4cd56f",
+      "bytes": 1324
+    },
+    "amortization/enums.py": {
+      "sha256": "d971172b5f055bfee0f8eb6fa834513055c1d06b15ab103be5832d9771627376",
+      "bytes": 194
+    },
+    "amortization/period.py": {
+      "sha256": "5942081351c15749ca0b8ba32b0c70720530c98a0a708bc33c9076d479e8de16",
+      "bytes": 1461
+    },
+    "amortization/schedule.py": {
+      "sha256": "f7fa8c3c65a2192071eed7c9c6b19dc2052a4aa78584b9b8a28a67e8dc8deb71",
+      "bytes": 1425
+    },
+    "LICENSE": {
+      "sha256": "c662350c2e452db7da04c525a493869ba17bb93a1be7d21a1013d6ab42b3d7fe",
+      "bytes": 1071
+    },
+    "pyproject.toml": {
+      "sha256": "77730e20a06e685ff5bdecec6f1e39ca17fcc4a15cf62c41e8b1607f2ef2f68e",
+      "bytes": 1879
+    },
+    "README.md": {
+      "sha256": "30125f1282b9c40d013eddc2479f9575f53391c85eae5fac3c36d49049eece54",
+      "bytes": 6286
+    }
+  }
+}

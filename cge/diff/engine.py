@@ -11,6 +11,7 @@ Compara formalmente dos estados de un sistema (`base` M_0 vs `head` M_1) y diagn
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -145,6 +146,121 @@ class CausalDiffReport:
 
     def __contains__(self, key: str) -> bool:
         return key in self.to_dict()
+
+
+_IGNORED_DIFF_DIRS = frozenset({
+    ".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    ".venv", "venv", "node_modules", ".agents",
+})
+
+
+def _is_link_or_junction(p: Path) -> bool:
+    """Detecta enlaces simbólicos o junctions NTFS para delegar de forma segura al camino completo."""
+    try:
+        return p.is_symlink() or bool(hasattr(p, "is_junction") and p.is_junction())
+    except OSError:
+        return True
+
+
+def _directories_byte_identical(dir_a: Path, dir_b: Path) -> bool:
+    """Verifica equivalencia exacta byte a byte (subdirectorios + rutas relativas + SHA-256) entre dos directorios."""
+    if not dir_a.is_dir() or not dir_b.is_dir():
+        return False
+
+    def _scan_tree(root_dir: Path) -> Optional[Tuple[Set[str], Dict[str, Tuple[Path, int]]]]:
+        rel_dirs: Set[str] = set()
+        out_files: Dict[str, Tuple[Path, int]] = {}
+        for cur_root, dirs, files in os.walk(root_dir, followlinks=False):
+            kept_dirs = sorted(d for d in dirs if d not in _IGNORED_DIFF_DIRS)
+            for d in kept_dirs:
+                dpath = Path(cur_root) / d
+                if _is_link_or_junction(dpath):
+                    return None
+                rel_dirs.add(dpath.relative_to(root_dir).as_posix())
+            dirs[:] = kept_dirs
+            for fname in sorted(files):
+                if fname.lower().endswith((".pyc", ".pyo")):
+                    continue
+                fpath = Path(cur_root) / fname
+                if _is_link_or_junction(fpath):
+                    return None
+                rel = fpath.relative_to(root_dir).as_posix()
+                out_files[rel] = (fpath, fpath.stat().st_size)
+        return rel_dirs, out_files
+
+    try:
+        scan_a = _scan_tree(dir_a)
+        scan_b = _scan_tree(dir_b)
+        if scan_a is None or scan_b is None:
+            return False
+        dirs_a, map_a = scan_a
+        dirs_b, map_b = scan_b
+        if dirs_a != dirs_b or len(map_a) != len(map_b):
+            return False
+        for rel, (pa, size_a) in map_a.items():
+            entry_b = map_b.get(rel)
+            if entry_b is None or entry_b[1] != size_a:
+                return False
+            if hashlib.sha256(pa.read_bytes()).digest() != hashlib.sha256(entry_b[0].read_bytes()).digest():
+                return False
+        return True
+    except OSError:
+        return False
+
+
+def _resolve_identical_dir_mode(
+    base: Union[CausalGraph, Dict[str, Any], str, Path],
+    head: Union[CausalGraph, Dict[str, Any], str, Path],
+) -> Tuple[bool, bool]:
+    """Evalúa equivalencia SHA-256 byte a byte e identidad de nombre/enrutamiento entre directorios `base` y `head`.
+
+    Retorna `(same_dir_bytes, same_dir_identity)`:
+    - `same_dir_bytes`: ambos directorios existen, coinciden byte a byte (incluyendo subdirectorios) y enrutan
+      exactamente al mismo adaptador.
+    - `same_dir_identity`: además comparten tanto `Path.resolve().name` como `os.path.basename(os.path.normpath(...))`
+      sin enlaces simbólicos/junctions ni alias `.`/`..`, garantizando `base_system_id == head_system_id` y rutas
+      relativas idénticas sin requerir doble compilación.
+    """
+    if not isinstance(base, (str, Path)) or not isinstance(head, (str, Path)):
+        return False, False
+    base_s = str(base).strip()
+    head_s = str(head).strip()
+    if not base_s or not head_s or not os.path.isdir(base_s) or not os.path.isdir(head_s):
+        return False, False
+    base_p = Path(base_s)
+    head_p = Path(head_s)
+    if not _directories_byte_identical(base_p, head_p):
+        return False, False
+
+    base_res = base_p.resolve()
+    head_res = head_p.resolve()
+    repo_eng = RepositoryCausalEngine()
+    spec_b = repo_eng.resolve_adapter_source(base_s)
+    spec_h = repo_eng.resolve_adapter_source(head_s)
+    if (spec_b is None) != (spec_h is None):
+        return False, False
+    if spec_b is not None and spec_h is not None:
+        if "error_code" in spec_b or "error_code" in spec_h:
+            return False, False
+        if (
+            spec_b.get("repo_id") != spec_h.get("repo_id")
+            or spec_b.get("explicit_submodel") != spec_h.get("explicit_submodel")
+            or spec_b.get("file_hint") != spec_h.get("file_hint")
+        ):
+            return False, False
+        if Path(spec_b["repo_dir"]).resolve() != base_res or Path(spec_h["repo_dir"]).resolve() != head_res:
+            return False, False
+
+    raw_name_b = os.path.basename(os.path.normpath(base_s))
+    raw_name_h = os.path.basename(os.path.normpath(head_s))
+    same_identity = (
+        base_res.name == head_res.name
+        and raw_name_b == raw_name_h
+        and raw_name_b not in ("", ".", "..")
+        and not _is_link_or_junction(base_p)
+        and not _is_link_or_junction(head_p)
+    )
+    return True, same_identity
 
 
 def load_causal_graph(
@@ -804,7 +920,16 @@ class CausalDiffEngine:
         git_metadata: Optional[Dict[str, Any]] = None,
     ) -> CausalDiffReport:
         """Compara `base` (antes) contra `head` (después) y retorna un `CausalDiffReport` formal."""
-        submodel_pairs = self._resolve_multi_submodel_adapter_pair(base, head, entrypoint)
+        same_dir_bytes, same_dir_identity = _resolve_identical_dir_mode(base, head)
+        can_skip_multi_submodels = same_dir_identity or (
+            same_dir_bytes
+            and not any(p.name.lower() == "__init__.py" and p.is_file() for p in Path(str(base).strip()).iterdir())
+        )
+        submodel_pairs = (
+            None
+            if can_skip_multi_submodels
+            else self._resolve_multi_submodel_adapter_pair(base, head, entrypoint)
+        )
         if submodel_pairs is not None:
             changed_pairs = [
                 (sub_n, gb_s, gh_s)
@@ -824,7 +949,7 @@ class CausalDiffEngine:
                 return self._merge_submodel_reports(sub_reps, git_metadata=git_metadata)
 
         base_graph = load_causal_graph(base, entrypoint=entrypoint)
-        head_graph = load_causal_graph(head, entrypoint=entrypoint)
+        head_graph = base_graph if same_dir_identity else load_causal_graph(head, entrypoint=entrypoint)
 
         diagnostics: List[Dict[str, Any]] = []
         invariant_regressions: List[Dict[str, Any]] = []
@@ -849,8 +974,39 @@ class CausalDiffEngine:
                     ),
                 })
 
+        # ------------------------------------------------------------------
+        # 2. Diff Epistémico / Fidelidad
+        # ------------------------------------------------------------------
+        epistemic_diff = self._compute_epistemic_diff(base_graph, head_graph)
+
+        reuse_base_evals = (base_graph is head_graph) or (
+            same_dir_bytes
+            and list(base_graph.nodes.keys()) == list(head_graph.nodes.keys())
+            and not structural_diff["nodes_added"]
+            and not structural_diff["nodes_removed"]
+            and not structural_diff["nodes_modified"]
+            and not structural_diff["edges_added"]
+            and not structural_diff["edges_removed"]
+            and not structural_diff["constraints_added"]
+            and not structural_diff["constraints_removed"]
+            and not structural_diff["constraints_modified"]
+            and epistemic_diff["base_unverified_nodes"] == epistemic_diff["head_unverified_nodes"]
+            and str((base_graph.metadata or {}).get("sense", "max")).lower()
+            == str((head_graph.metadata or {}).get("sense", "max")).lower()
+            and (base_graph.metadata or {}).get("unclassified_leaves")
+            == (head_graph.metadata or {}).get("unclassified_leaves")
+            and (base_graph.metadata or {}).get("roles_inferred")
+            == (head_graph.metadata or {}).get("roles_inferred")
+            and (base_graph.metadata or {}).get("conservation_checks", [])
+            == (head_graph.metadata or {}).get("conservation_checks", [])
+            and (base_graph.metadata or {}).get("doc_discrepancies", [])
+            == (head_graph.metadata or {}).get("doc_discrepancies", [])
+            and (base_graph.metadata or {}).get("local_optimizers", [])
+            == (head_graph.metadata or {}).get("local_optimizers", [])
+        )
+
         base_cycles = _analyze_static_cycles(base_graph)
-        head_cycles = _analyze_static_cycles(head_graph)
+        head_cycles = base_cycles if reuse_base_evals else _analyze_static_cycles(head_graph)
         base_cycle_sets = {frozenset(c["nodes"]) for c in base_cycles if c["is_ill_posed"]}
         new_ill_cycles = [c for c in head_cycles if c["is_ill_posed"] and frozenset(c["nodes"]) not in base_cycle_sets]
         structural_diff["cycles_in_base"] = base_cycles
@@ -875,10 +1031,6 @@ class CausalDiffEngine:
         base_is_dag = len([c for c in base_cycles if c["total_lag"] == 0]) == 0
         head_is_dag = len([c for c in head_cycles if c["total_lag"] == 0]) == 0
 
-        # ------------------------------------------------------------------
-        # 2. Diff Epistémico / Fidelidad
-        # ------------------------------------------------------------------
-        epistemic_diff = self._compute_epistemic_diff(base_graph, head_graph)
         for unv_nid in epistemic_diff["newly_unverified_nodes"]:
             reg = {
                 "code": "EPISTEMIC_FIDELITY_REGRESSION",
@@ -896,7 +1048,9 @@ class CausalDiffEngine:
         # ------------------------------------------------------------------
         # 3. Auditoría de Nodos Muertos (T1-A, T1-B, T1-C)
         # ------------------------------------------------------------------
-        dead_nodes_diff = self._compute_dead_nodes_diff(base_graph, head_graph, base_is_dag, head_is_dag)
+        dead_nodes_diff = self._compute_dead_nodes_diff(
+            base_graph, head_graph, base_is_dag, head_is_dag, reuse_base_evals=reuse_base_evals
+        )
         for dn in dead_nodes_diff["added_dead_nodes"]:
             sev = "critical" if self.fail_on_dead_nodes else "warning"
             diag = {
@@ -914,7 +1068,7 @@ class CausalDiffEngine:
         # 4. Auditoría de Regresiones de Invariantes (Conservación T2, C, T3, IIS)
         # ------------------------------------------------------------------
         inv_regs, inv_fixed = self._compute_invariant_regressions(
-            base_graph, head_graph, base_is_dag, head_is_dag
+            base_graph, head_graph, base_is_dag, head_is_dag, reuse_base_evals=reuse_base_evals
         )
         invariant_regressions.extend(inv_regs)
         invariants_fixed.extend(inv_fixed)
@@ -924,7 +1078,7 @@ class CausalDiffEngine:
         # 5. Alteración de Optimalidad de Políticas (J*, X*, Regret Cruzado, T4)
         # ------------------------------------------------------------------
         policy_optimality = self._compute_policy_optimality_diff(
-            base_graph, head_graph, base_is_dag, head_is_dag
+            base_graph, head_graph, base_is_dag, head_is_dag, reuse_base_evals=reuse_base_evals
         )
         if policy_optimality.get("status_regressed"):
             # Si el espacio factible colapsó a INFEASIBLE en head cuando base era factible, registrarlo también como regresión de invariantes/factibilidad
@@ -1355,6 +1509,7 @@ class CausalDiffEngine:
         head_graph: CausalGraph,
         base_is_dag: bool,
         head_is_dag: bool,
+        reuse_base_evals: bool = False,
     ) -> Dict[str, Any]:
         base_dead_map: Dict[str, Dict[str, Any]] = {}
         head_dead_map: Dict[str, Dict[str, Any]] = {}
@@ -1363,13 +1518,17 @@ class CausalDiffEngine:
             tr_b = self._oracle.trace(graph_data=base_graph)
             if tr_b.get("status") == "OK":
                 for d in tr_b.get("dead_nodes", []):
-                    base_dead_map[d["node"]] = d
+                    if d.get("epistemic_status", "PROVEN_DEAD") == "PROVEN_DEAD":
+                        base_dead_map[d["node"]] = d
 
-        if head_is_dag and head_graph.nodes:
+        if reuse_base_evals or (base_graph is head_graph):
+            head_dead_map = dict(base_dead_map)
+        elif head_is_dag and head_graph.nodes:
             tr_h = self._oracle.trace(graph_data=head_graph)
             if tr_h.get("status") == "OK":
                 for d in tr_h.get("dead_nodes", []):
-                    head_dead_map[d["node"]] = d
+                    if d.get("epistemic_status", "PROVEN_DEAD") == "PROVEN_DEAD":
+                        head_dead_map[d["node"]] = d
 
         added_dead_nodes: List[Dict[str, Any]] = []
         for nid in sorted(set(head_dead_map.keys()) - set(base_dead_map.keys())):
@@ -1394,7 +1553,10 @@ class CausalDiffEngine:
         head_graph: CausalGraph,
         base_is_dag: bool,
         head_is_dag: bool,
+        reuse_base_evals: bool = False,
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        if reuse_base_evals or (base_graph is head_graph):
+            return [], []
         regressions: List[Dict[str, Any]] = []
         fixed: List[Dict[str, Any]] = []
 
@@ -1604,6 +1766,7 @@ class CausalDiffEngine:
         head_graph: CausalGraph,
         base_is_dag: bool,
         head_is_dag: bool,
+        reuse_base_evals: bool = False,
     ) -> Dict[str, Any]:
         base_sense = str((base_graph.metadata or {}).get("sense", "max")).lower()
         head_sense = str((head_graph.metadata or {}).get("sense", "max")).lower()
@@ -1619,9 +1782,13 @@ class CausalDiffEngine:
             else {"status": "UNSUPPORTED", "controls": {}, "objective_value": None}
         )
         sol_h = (
-            self._oracle.solve(target_id=h_target, sense=head_sense, graph_data=head_graph)
-            if (head_is_dag and h_target is not None)
-            else {"status": "UNSUPPORTED", "controls": {}, "objective_value": None}
+            sol_b
+            if (reuse_base_evals or (base_graph is head_graph))
+            else (
+                self._oracle.solve(target_id=h_target, sense=head_sense, graph_data=head_graph)
+                if (head_is_dag and h_target is not None)
+                else {"status": "UNSUPPORTED", "controls": {}, "objective_value": None}
+            )
         )
 
         b_status = sol_b.get("status", "UNSUPPORTED")
@@ -1713,7 +1880,13 @@ class CausalDiffEngine:
 
         # Auditar optimizadores locales miopes (T4)
         local_optima_regressions: List[Dict[str, Any]] = []
-        if head_is_dag and head_graph.nodes and (head_graph.metadata or {}).get("local_optimizers"):
+        if (
+            not reuse_base_evals
+            and base_graph is not head_graph
+            and head_is_dag
+            and head_graph.nodes
+            and (head_graph.metadata or {}).get("local_optimizers")
+        ):
             try:
                 h_t4 = [d for d in SystemAuditor(graph=head_graph).audit_all() if d.get("id") == "T4"]
                 b_t4_map = {}

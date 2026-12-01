@@ -1,0 +1,341 @@
+{
+  "schema_version": "1.0",
+  "pkg_id": "fluids",
+  "domain": "process_engineering_hydraulics",
+  "upstream_repo": "CalebBell/fluids",
+  "upstream_url": "https://github.com/CalebBell/fluids",
+  "commit_sha": "cf9d79612ec0ff6b5fbb8d2f238f0a3cc4456f65",
+  "commit_date": "2026-11-14T21:31:16Z",
+  "spdx_license": "MIT",
+  "license_file": "LICENSE.txt",
+  "license_sha256": "89e1ac506f4cae373e1f5c20700c73d69892cef189f6de8dd26301acaa0710aa",
+  "package_subdir": "fluids",
+  "import_root": ".",
+  "top_module": "fluids",
+  "upstream_test_files_count": 46,
+  "inclusion_rule": "Verbatim extraction from commit tarball cf9d79612ec0ff6b5fbb8d2f238f0a3cc4456f65: all blobs under 'fluids/' plus root files ['LICENSE.txt', 'AUTHORS', 'README.rst', 'pyproject.toml', 'py.typed']. Zero source modifications (Anti-Goodhart Rule, docs/07 §2.2).",
+  "total_files": 68,
+  "total_py_files": 46,
+  "py_files_sha256": {
+    "fluids/__init__.py": "57eea397ab88782a6a8bb842957ac86e215da7840706973586af8ab177c0e1d1",
+    "fluids/atmosphere.py": "0e6e266d52ca2e3d45b7d53bd8424ba7b8412aa9dc77b3b62ef081c66353687d",
+    "fluids/compressible.py": "4ad4cdd0092b43b07e51b4cb813c648b997ad404fce5112e56615fe3b04aff31",
+    "fluids/constants/__init__.py": "0c5536448a47c3c610df3709bcd26a5ef3d6b0fa05b7229478513f978b779a02",
+    "fluids/constants/constants.py": "24c549c64b75225db78f73a4d7ac0a54790cbebab51c0dba40f3c0fda5fd61f9",
+    "fluids/control_valve.py": "33d54392b1583eb84f646ad4af3563f8e0798bd297c3a7c359ce4fd1462ec28f",
+    "fluids/core.py": "4d947467f453d52d606acdbfd562759c3f6f6a083dfa9f0434e009b6c26b9a29",
+    "fluids/design_climate.py": "cd3c0bef712284c9c29deb04d5022d26606d00a7ec6e1951243ca37ac02d28e4",
+    "fluids/drag.py": "a4b942043056b655216aa8c2cb44778556f2a7601c75fb25733d368575ee875a",
+    "fluids/filters.py": "a58d3a14da6c4af3887e091128c8272ec5782cc3014265d223b9dc599b181d63",
+    "fluids/fittings.py": "4e2077df2dd29e01eb94a492ebefaa232c793f009440c24aa0ada5ba25cc771c",
+    "fluids/flow_meter.py": "ddb7f3cad90126ce0749908dcc4629168e6bd3c9355d1f53bcaf3ac5a5ef7224",
+    "fluids/friction.py": "1e13b9bb870db2c26eece135afa43feb8800a7baf431ab82b1e34d9e2b287f80",
+    "fluids/geometry.py": "8af5772ccd13593f0b62bc046c9908e31c64148aa7f9680a05774dcf8c298f64",
+    "fluids/jet_pump.py": "461c59ad137015bbeb92078c37974382e0085fdec93f0b7b44927cbf7bb6cc27",
+    "fluids/mixing.py": "5afc46c8af99a302e9e81f0dafd251d5dae9d882b41d21dc018774a68cb14f30",
+    "fluids/nrlmsise00/__init__.py": "404e28e75b52649b074cc5c3b8417c323a173d81dc943b42d6ff3f1a8dd573ea",
+    "fluids/nrlmsise00/nrlmsise_00.py": "63f99c1cdc38c7f57d64109a5e63d7a1a98daac681d134a6cd3e46a3857a17e0",
+    "fluids/nrlmsise00/nrlmsise_00_data.py": "4ca633110b69c41749d7dea310241e1bee141e89cc55a4e586793ca683c66376",
+    "fluids/nrlmsise00/nrlmsise_00_header.py": "82c83a3ada91e19028cdfbe3e4356f7a64013996f110ebd4620f024813bd55e5",
+    "fluids/numba.py": "8d3a832fa1ca82c48156ba2317f034eed98eda2f8d911b1f36dfa5bec181ba7d",
+    "fluids/numba_vectorized.py": "814659e16fb5b120b0d652e8cd7c6a733d19c3d89441cf78460a1781f4c07860",
+    "fluids/numerics/__init__.py": "df7b28e21c960e6a01b631b3d9cfd3427210ad1ea30b46898ea90150762e54ed",
+    "fluids/numerics/arrays.py": "32c1dafef8d33d1970e857b96a2eee740dddf2e46a4f84458012fe41c01d966e",
+    "fluids/numerics/doubledouble.py": "6c911bf1ff85e611adcf957453c177369147c0858c6d2e6e614b8fdd0b0256f1",
+    "fluids/numerics/polynomial_evaluation.py": "7ffc4f0881ed841873214d63a9d0ac56aa93dfa0bce43e1a7083bbb3847dade5",
+    "fluids/numerics/polynomial_roots.py": "a8a633ae74fbb5df611082986f9e932879d03d2fb36efa84685ee01055757354",
+    "fluids/numerics/polynomial_utils.py": "c291cc4a42ea21b2a860b2571850085f5ffd416ccf5ab9a338bea58c3f2b9ab9",
+    "fluids/numerics/special.py": "f671a367f03740f972f07c94cba91eee677af852d02cf1dcc8936c79c8f98b18",
+    "fluids/open_flow.py": "d7cbb783652572cb85573a7e82a0ab1754bbdb8734c195986110b6c85bbec8d7",
+    "fluids/optional/__init__.py": "a97e0853537227a641c142318a6287768e3cb13ff6a9a16b1b820bc87773b066",
+    "fluids/optional/irradiance.py": "f7ea0b6d00e47520fc7eee1885da9c21c19da1ff7c3003aa5ee34e3ff21bd9a7",
+    "fluids/optional/pychebfun.py": "063dff13f1b4a3107be497822c85131847da66d9e0da7d8b6133410b723b9469",
+    "fluids/optional/spa.py": "35dfcdf1dc3c53aac13d3d1dd3b082eebbd49207f507edded0e010c202ea4f67",
+    "fluids/packed_bed.py": "7decfbf832fb2218bcbabd333270bccccbc5497086beeaf7f416665f44f4590d",
+    "fluids/packed_tower.py": "37c5b6916c0caa5aee83d616d7baf888673fea7b22a528668d5016147356e149",
+    "fluids/particle_size_distribution.py": "e69da41775ad21f492517f025d260941b360cd4540e42cd0344873465ae55e5b",
+    "fluids/piping.py": "c3e20f96ba75102e0553934b9221bee505cd10fc01fa829b50704702b05e424b",
+    "fluids/pump.py": "bc92e166f8fafb4a0f2f28c53ba54a647b1705e98b173805705c83092433d910",
+    "fluids/safety_valve.py": "7ca429a72268baf5c6175ed7c8379a7e7a44fa49fa878db75c4833d170eb859b",
+    "fluids/saltation.py": "3a3194b2e6b68a395145e05d726bf2945a15728b91dd3244515725995c2918e8",
+    "fluids/separator.py": "c584a65ba5f84e72569a126f1fb1c82ecf7379a90f340b7938d017f62dd7d137",
+    "fluids/two_phase.py": "0f2397d99705210179dbd16006482ccd49a3fcb6e5c39c99d040f3213a3a1211",
+    "fluids/two_phase_voidage.py": "a8bb8fb71f37e66b59f2e210034181e899e5d23708d6adbd67b2fded83d8db9a",
+    "fluids/units.py": "07debfef188cc9b72e0726b1bb2f3fdd919f93ffd9616d55d274f5a383cd3e73",
+    "fluids/vectorized.py": "fd911897ae5a759eea02cff4eb8acb8cd93df5042df914b92e2251f213f75e71"
+  },
+  "files": {
+    "AUTHORS": {
+      "sha256": "6fd5a8b4e71dfb511b1ec4e38a5f3cfb34e480d6d61e46d81ea819e62d31a58a",
+      "bytes": 76
+    },
+    "fluids/__init__.py": {
+      "sha256": "57eea397ab88782a6a8bb842957ac86e215da7840706973586af8ab177c0e1d1",
+      "bytes": 5894
+    },
+    "fluids/atmosphere.py": {
+      "sha256": "0e6e266d52ca2e3d45b7d53bd8424ba7b8412aa9dc77b3b62ef081c66353687d",
+      "bytes": 44350
+    },
+    "fluids/compressible.py": {
+      "sha256": "4ad4cdd0092b43b07e51b4cb813c648b997ad404fce5112e56615fe3b04aff31",
+      "bytes": 78518
+    },
+    "fluids/constants/__init__.py": {
+      "sha256": "0c5536448a47c3c610df3709bcd26a5ef3d6b0fa05b7229478513f978b779a02",
+      "bytes": 1214
+    },
+    "fluids/constants/constants.py": {
+      "sha256": "24c549c64b75225db78f73a4d7ac0a54790cbebab51c0dba40f3c0fda5fd61f9",
+      "bytes": 4239
+    },
+    "fluids/control_valve.py": {
+      "sha256": "33d54392b1583eb84f646ad4af3563f8e0798bd297c3a7c359ce4fd1462ec28f",
+      "bytes": 62065
+    },
+    "fluids/core.py": {
+      "sha256": "4d947467f453d52d606acdbfd562759c3f6f6a083dfa9f0434e009b6c26b9a29",
+      "bytes": 80644
+    },
+    "fluids/data/3 phase power.csv": {
+      "sha256": "d57f1f65d600b7bcd2000b537cbccc97735953dee535ee57d25bab96d5518084",
+      "bytes": 4189
+    },
+    "fluids/data/ASTM E11 sieves.csv": {
+      "sha256": "e264020a38880826f70adcb64c9c1e1b9a974ee36c3305c37b6429d830e8ab82",
+      "bytes": 5042
+    },
+    "fluids/data/isd-history-cleaned.tsv": {
+      "sha256": "94680702f0261ba993ca8323cc7aa5dd9aedbb933e3c6709e3e811efd80db5cb",
+      "bytes": 2093247
+    },
+    "fluids/data/ISO 3310-1 sieves.csv": {
+      "sha256": "00e136cdce299d184147235e3d820a3fc8bfcd555008f28244f576366bf73703",
+      "bytes": 5333
+    },
+    "fluids/data/Miller 2E 1990 abrupt contraction K.csv": {
+      "sha256": "d85df4b96741ed77ff8daff4df981fc31f3d44e1dbec475b5e7d6da86893f66e",
+      "bytes": 3022
+    },
+    "fluids/data/Miller 2E 1990 conical contractions K part 1.csv": {
+      "sha256": "5d91a1043aca26285e54817956c22eb10d7b28f8b1ebe8318e534be66e6f6b77",
+      "bytes": 3219
+    },
+    "fluids/data/Miller 2E 1990 conical contractions K part 2.csv": {
+      "sha256": "3eafde3a6ae632721cfd874d67bf7454b53b87c04f975348a745c1a62f6296f8",
+      "bytes": 1602
+    },
+    "fluids/data/Miller 2E 1990 conical diffuser Kd.csv": {
+      "sha256": "6be92eeb2b2647373d05c9eb3aa40170ea31d330132d3cfb49c05ae382e47827",
+      "bytes": 6479
+    },
+    "fluids/data/Miller 2E 1990 entrances rounded beveled K.csv": {
+      "sha256": "79c38eda92133d66f0ae0427b7ad0e0380db4cdb60432bc284933e247ffda047",
+      "bytes": 3126
+    },
+    "fluids/data/Miller 2E 1990 Kb mitre bend.csv": {
+      "sha256": "5e0f8a51f7dfa1da72bd3b7cd16490d1c60f898b8da4865c84f7d6856fd747f3",
+      "bytes": 1280
+    },
+    "fluids/data/Miller 2E 1990 smooth bends Kb.csv": {
+      "sha256": "c26b82ac83d574f14c7da891f5c1669e5a9b25672782aa0638f5b8b039cde289",
+      "bytes": 14711
+    },
+    "fluids/data/Miller 2E 1990 smooth bends outlet tangent length correction.csv": {
+      "sha256": "2f2ea30b2bef6f10cff6a8a056f35ba1fbf5d5fca89b30f4878ff93f159518b0",
+      "bytes": 4671
+    },
+    "fluids/data/Miller 2E 1990 smooth bends Re correction.csv": {
+      "sha256": "ef37d172f9414a93ae58bcde63cb7650da8f2ad5f8bc4b0b9b13a1474c6769a8",
+      "bytes": 5228
+    },
+    "fluids/data/residential power.csv": {
+      "sha256": "2b51189c8c99f0d6ca07a0e3bf1de3d1e1d1e4ddffa44daec4d29a1667e6113f",
+      "bytes": 5274
+    },
+    "fluids/design_climate.py": {
+      "sha256": "cd3c0bef712284c9c29deb04d5022d26606d00a7ec6e1951243ca37ac02d28e4",
+      "bytes": 37519
+    },
+    "fluids/drag.py": {
+      "sha256": "a4b942043056b655216aa8c2cb44778556f2a7601c75fb25733d368575ee875a",
+      "bytes": 50149
+    },
+    "fluids/filters.py": {
+      "sha256": "a58d3a14da6c4af3887e091128c8272ec5782cc3014265d223b9dc599b181d63",
+      "bytes": 11518
+    },
+    "fluids/fittings.py": {
+      "sha256": "4e2077df2dd29e01eb94a492ebefaa232c793f009440c24aa0ada5ba25cc771c",
+      "bytes": 200424
+    },
+    "fluids/flow_meter.py": {
+      "sha256": "ddb7f3cad90126ce0749908dcc4629168e6bd3c9355d1f53bcaf3ac5a5ef7224",
+      "bytes": 117834
+    },
+    "fluids/friction.py": {
+      "sha256": "1e13b9bb870db2c26eece135afa43feb8800a7baf431ab82b1e34d9e2b287f80",
+      "bytes": 155505
+    },
+    "fluids/geometry.py": {
+      "sha256": "8af5772ccd13593f0b62bc046c9908e31c64148aa7f9680a05774dcf8c298f64",
+      "bytes": 203318
+    },
+    "fluids/jet_pump.py": {
+      "sha256": "461c59ad137015bbeb92078c37974382e0085fdec93f0b7b44927cbf7bb6cc27",
+      "bytes": 30402
+    },
+    "fluids/mixing.py": {
+      "sha256": "5afc46c8af99a302e9e81f0dafd251d5dae9d882b41d21dc018774a68cb14f30",
+      "bytes": 13813
+    },
+    "fluids/nrlmsise00/__init__.py": {
+      "sha256": "404e28e75b52649b074cc5c3b8417c323a173d81dc943b42d6ff3f1a8dd573ea",
+      "bytes": 1580
+    },
+    "fluids/nrlmsise00/LICENSE": {
+      "sha256": "4333c6a6ef04781a08d4bfc65e10489e5eb47af08dc709f2f0d0cb43fbcd9226",
+      "bytes": 1101
+    },
+    "fluids/nrlmsise00/nrlmsise_00.py": {
+      "sha256": "63f99c1cdc38c7f57d64109a5e63d7a1a98daac681d134a6cd3e46a3857a17e0",
+      "bytes": 46716
+    },
+    "fluids/nrlmsise00/nrlmsise_00_data.py": {
+      "sha256": "4ca633110b69c41749d7dea310241e1bee141e89cc55a4e586793ca683c66376",
+      "bytes": 49292
+    },
+    "fluids/nrlmsise00/nrlmsise_00_header.py": {
+      "sha256": "82c83a3ada91e19028cdfbe3e4356f7a64013996f110ebd4620f024813bd55e5",
+      "bytes": 9057
+    },
+    "fluids/nrlmsise00/README": {
+      "sha256": "d29f1238499ec2f88dfe7518c998fa6519efb15f861a89686d3e17ebd2ef2873",
+      "bytes": 492
+    },
+    "fluids/numba.py": {
+      "sha256": "8d3a832fa1ca82c48156ba2317f034eed98eda2f8d911b1f36dfa5bec181ba7d",
+      "bytes": 29978
+    },
+    "fluids/numba_vectorized.py": {
+      "sha256": "814659e16fb5b120b0d652e8cd7c6a733d19c3d89441cf78460a1781f4c07860",
+      "bytes": 1578
+    },
+    "fluids/numerics/__init__.py": {
+      "sha256": "df7b28e21c960e6a01b631b3d9cfd3427210ad1ea30b46898ea90150762e54ed",
+      "bytes": 293320
+    },
+    "fluids/numerics/arrays.py": {
+      "sha256": "32c1dafef8d33d1970e857b96a2eee740dddf2e46a4f84458012fe41c01d966e",
+      "bytes": 48371
+    },
+    "fluids/numerics/doubledouble.py": {
+      "sha256": "6c911bf1ff85e611adcf957453c177369147c0858c6d2e6e614b8fdd0b0256f1",
+      "bytes": 12442
+    },
+    "fluids/numerics/polynomial_evaluation.py": {
+      "sha256": "7ffc4f0881ed841873214d63a9d0ac56aa93dfa0bce43e1a7083bbb3847dade5",
+      "bytes": 14911
+    },
+    "fluids/numerics/polynomial_roots.py": {
+      "sha256": "a8a633ae74fbb5df611082986f9e932879d03d2fb36efa84685ee01055757354",
+      "bytes": 10164
+    },
+    "fluids/numerics/polynomial_utils.py": {
+      "sha256": "c291cc4a42ea21b2a860b2571850085f5ffd416ccf5ab9a338bea58c3f2b9ab9",
+      "bytes": 11934
+    },
+    "fluids/numerics/special.py": {
+      "sha256": "f671a367f03740f972f07c94cba91eee677af852d02cf1dcc8936c79c8f98b18",
+      "bytes": 4733
+    },
+    "fluids/open_flow.py": {
+      "sha256": "d7cbb783652572cb85573a7e82a0ab1754bbdb8734c195986110b6c85bbec8d7",
+      "bytes": 27280
+    },
+    "fluids/optional/__init__.py": {
+      "sha256": "a97e0853537227a641c142318a6287768e3cb13ff6a9a16b1b820bc87773b066",
+      "bytes": 40
+    },
+    "fluids/optional/irradiance.py": {
+      "sha256": "f7ea0b6d00e47520fc7eee1885da9c21c19da1ff7c3003aa5ee34e3ff21bd9a7",
+      "bytes": 7356
+    },
+    "fluids/optional/pychebfun.py": {
+      "sha256": "063dff13f1b4a3107be497822c85131847da66d9e0da7d8b6133410b723b9469",
+      "bytes": 27159
+    },
+    "fluids/optional/spa.py": {
+      "sha256": "35dfcdf1dc3c53aac13d3d1dd3b082eebbd49207f507edded0e010c202ea4f67",
+      "bytes": 48656
+    },
+    "fluids/packed_bed.py": {
+      "sha256": "7decfbf832fb2218bcbabd333270bccccbc5497086beeaf7f416665f44f4590d",
+      "bytes": 45500
+    },
+    "fluids/packed_tower.py": {
+      "sha256": "37c5b6916c0caa5aee83d616d7baf888673fea7b22a528668d5016147356e149",
+      "bytes": 27875
+    },
+    "fluids/particle_size_distribution.py": {
+      "sha256": "e69da41775ad21f492517f025d260941b360cd4540e42cd0344873465ae55e5b",
+      "bytes": 119004
+    },
+    "fluids/piping.py": {
+      "sha256": "c3e20f96ba75102e0553934b9221bee505cd10fc01fa829b50704702b05e424b",
+      "bytes": 69901
+    },
+    "fluids/pump.py": {
+      "sha256": "bc92e166f8fafb4a0f2f28c53ba54a647b1705e98b173805705c83092433d910",
+      "bytes": 69133
+    },
+    "fluids/py.typed": {
+      "sha256": "e16f1596201850fd4a63680b27f603cb64e67176159be3d8ed78a4403fdb1700",
+      "bytes": 2
+    },
+    "fluids/safety_valve.py": {
+      "sha256": "7ca429a72268baf5c6175ed7c8379a7e7a44fa49fa878db75c4833d170eb859b",
+      "bytes": 48483
+    },
+    "fluids/saltation.py": {
+      "sha256": "3a3194b2e6b68a395145e05d726bf2945a15728b91dd3244515725995c2918e8",
+      "bytes": 18309
+    },
+    "fluids/separator.py": {
+      "sha256": "c584a65ba5f84e72569a126f1fb1c82ecf7379a90f340b7938d017f62dd7d137",
+      "bytes": 13688
+    },
+    "fluids/two_phase.py": {
+      "sha256": "0f2397d99705210179dbd16006482ccd49a3fcb6e5c39c99d040f3213a3a1211",
+      "bytes": 116315
+    },
+    "fluids/two_phase_voidage.py": {
+      "sha256": "a8bb8fb71f37e66b59f2e210034181e899e5d23708d6adbd67b2fded83d8db9a",
+      "bytes": 102605
+    },
+    "fluids/units.py": {
+      "sha256": "07debfef188cc9b72e0726b1bb2f3fdd919f93ffd9616d55d274f5a383cd3e73",
+      "bytes": 30144
+    },
+    "fluids/vectorized.py": {
+      "sha256": "fd911897ae5a759eea02cff4eb8acb8cd93df5042df914b92e2251f213f75e71",
+      "bytes": 2735
+    },
+    "LICENSE.txt": {
+      "sha256": "89e1ac506f4cae373e1f5c20700c73d69892cef189f6de8dd26301acaa0710aa",
+      "bytes": 1090
+    },
+    "py.typed": {
+      "sha256": "e16f1596201850fd4a63680b27f603cb64e67176159be3d8ed78a4403fdb1700",
+      "bytes": 2
+    },
+    "pyproject.toml": {
+      "sha256": "8b645e8cae36bc4a1c0e52163dd17ac8a1ed43036b8fefe90be70cbd2a7c1c69",
+      "bytes": 8852
+    },
+    "README.rst": {
+      "sha256": "9c9c231af230fa86a5fc291b79485573688b4aa96585f62b882e32281d019331",
+      "bytes": 4414
+    }
+  }
+}

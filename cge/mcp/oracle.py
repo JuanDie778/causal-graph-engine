@@ -13,7 +13,7 @@ import math
 import os
 import re
 import threading
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Set, Tuple
 
 import networkx as nx
 import numpy as np
@@ -33,6 +33,10 @@ from .prover import (
     _SAFE_NUMERIC_MODS,
     _clean_json_val,
     _extract_identifiers,
+    _extract_unbound_symbolic_identifiers,
+    _fast_eval_float,
+    _fast_simplify,
+    _has_non_integer_float_pow,
     _parse_propositional_cnf,
     evaluate_constraint_at_state,
     prove_on_graph,
@@ -41,6 +45,16 @@ from .prover import (
 _PROPOSITIONAL_CONSTR_RE = re.compile(
     r"(=>|->|<=>|<->|&&|\|\||!=|!(?!=)|\b(?:and|or|not|And|Or|Not|Implies)\b|(?<![<=>!])<(?![=>-])|(?<![<=>-])>(?!=))"
 )
+
+
+class UnboundSymbolicConstantError(ValueError):
+    """Se lanza cuando un mecanismo simbólico contiene símbolos libres fuera de `graph.nodes` y `pi`."""
+
+    def __init__(self, node_id: str, unbound_symbols: List[str], message: str) -> None:
+        super().__init__(message)
+        self.node_id = node_id
+        self.unbound_symbols = list(unbound_symbols)
+        self.error_code = "UNBOUND_SYMBOLIC_IDENTIFIER"
 
 
 def _normalize_graph_for_solver(
@@ -469,7 +483,13 @@ class ActorDBOracle:
                         }
 
                     avail_subs = adapter.list_submodels() if hasattr(adapter, "list_submodels") else []
-                    if explicit_submodel and avail_subs and explicit_submodel not in avail_subs:
+                    is_valid_submodel = True
+                    if explicit_submodel:
+                        if hasattr(adapter, "has_submodel"):
+                            is_valid_submodel = bool(adapter.has_submodel(explicit_submodel))
+                        elif avail_subs:
+                            is_valid_submodel = explicit_submodel in avail_subs
+                    if explicit_submodel and not is_valid_submodel:
                         return None, False, {
                             "status": "ERROR",
                             "error_code": "INVALID_SUBMODEL",
@@ -492,7 +512,7 @@ class ActorDBOracle:
                             file_hint=file_hint,
                         )
                     )
-                    ckey = f"adapter:{repo_id}:{repo_dir.as_posix()}:{fs_sig}:{effective_sub}"
+                    ckey = f"adapter:{repo_id}:{repo_dir.as_posix()}:{fs_sig}:{file_hint or ''}:{effective_sub}"
                     with self._lock:
                         if ckey in self._cache:
                             return self._cache[ckey], True, None
@@ -692,16 +712,23 @@ class ActorDBOracle:
         bb_map = getattr(graph, "_blackbox_callables", {}) or {}
         surr_map = (graph.metadata or {}).get("blackbox_surrogates", {}) or {}
 
+        known_nodes = set(graph.nodes.keys())
         for nid, node in graph.nodes.items():
             if node.symbolic_expr:
+                unbound = _extract_unbound_symbolic_identifiers(node.symbolic_expr, known_nodes, local_syms)
+                if unbound:
+                    raise UnboundSymbolicConstantError(
+                        nid,
+                        unbound,
+                        f"Node '{nid}' symbolic_expr references unbound symbol(s) {unbound} outside graph.nodes; "
+                        f"refusing evaluation to prevent silent zero-substitution.",
+                    )
                 expr = sp.sympify(node.symbolic_expr, locals=local_syms)
-                mechanisms[nid] = expr
                 try:
                     raw_expr = parse_expr(node.symbolic_expr, local_dict=local_syms, evaluate=False)
                 except Exception:
                     raw_expr = expr
-                for s in expr.free_symbols | raw_expr.free_symbols:
-                    syms[str(s)] = s
+                mechanisms[nid] = expr
                 f_s = sorted(str(s) for s in raw_expr.free_symbols)
                 try:
                     fn_c = sp.lambdify([syms[s] for s in f_s], raw_expr, modules=safe_mods)
@@ -713,10 +740,16 @@ class ActorDBOracle:
                 p_names, py_fn = bb_map[nid]
                 compiled_fns[nid] = (list(p_names), py_fn)
             elif nid in surr_map and surr_map[nid].get("surrogate_sympy_expr"):
-                expr = sp.sympify(surr_map[nid]["surrogate_sympy_expr"], locals=local_syms)
+                surr_str = str(surr_map[nid]["surrogate_sympy_expr"])
+                unbound_s = _extract_unbound_symbolic_identifiers(surr_str, known_nodes, local_syms)
+                if unbound_s:
+                    raise UnboundSymbolicConstantError(
+                        nid,
+                        unbound_s,
+                        f"Node '{nid}' surrogate_sympy_expr references unbound symbol(s) {unbound_s} outside graph.nodes.",
+                    )
+                expr = sp.sympify(surr_str, locals=local_syms)
                 mechanisms[nid] = expr
-                for s in expr.free_symbols:
-                    syms[str(s)] = s
                 f_s = sorted(str(s) for s in expr.free_symbols)
                 compiled_fns[nid] = (f_s, sp.lambdify([syms[s] for s in f_s], expr, modules=safe_mods))
 
@@ -756,48 +789,295 @@ class ActorDBOracle:
                 continue
             if nid in compiled_fns and graph.nodes[nid].category not in ("exogenous", "control"):
                 arg_names, fn = compiled_fns[nid]
-                args = [state.get(a, 0.0) for a in arg_names]
+                missing_args = [a for a in arg_names if a not in state]
+                if missing_args:
+                    raise UnboundSymbolicConstantError(
+                        nid,
+                        missing_args,
+                        f"Node '{nid}' evaluation depends on unbound actor(s) {missing_args} missing from graph state.",
+                    )
+                args = [state[a] for a in arg_names]
                 state[nid] = float(fn(*args))
         return state
 
     @staticmethod
     def _select_active_branch(expr_in: sp.Expr, subs_nom: Dict[Any, float]) -> sp.Expr:
-        """Colapsa Min/Max/Abs/Piecewise a su rama activa en el estado nominal."""
-        cur_e = expr_in
-        for _ in range(12):
-            replaced_any = False
-            for sub in list(sp.postorder_traversal(cur_e)):
-                if isinstance(sub, sp.Min) and len(sub.args) >= 2:
-                    chosen_m = min(sub.args, key=lambda a: float(a.evalf(subs=subs_nom)))
-                    cur_e = cur_e.xreplace({sub: chosen_m})
-                    replaced_any = True
-                    break
-                elif isinstance(sub, sp.Max) and len(sub.args) >= 2:
-                    chosen_m = max(sub.args, key=lambda a: float(a.evalf(subs=subs_nom)))
-                    cur_e = cur_e.xreplace({sub: chosen_m})
-                    replaced_any = True
-                    break
-                elif isinstance(sub, sp.Abs) and len(sub.args) == 1:
-                    v_a = float(sub.args[0].evalf(subs=subs_nom))
-                    cur_e = cur_e.xreplace({sub: (sub.args[0] if v_a >= 0.0 else -sub.args[0])})
-                    replaced_any = True
-                    break
-                elif isinstance(sub, sp.Piecewise):
-                    chosen = sub.args[-1][0]
-                    for val_b, cond_b in sub.args:
-                        if cond_b is sp.true or cond_b is True:
-                            chosen = val_b
-                            break
-                        c_eval = cond_b.xreplace(subs_nom)
+        """Colapsa Min/Max/Abs/Piecewise a su rama activa en el estado nominal en O(|DAG|)."""
+        if not expr_in.has(sp.Min, sp.Max, sp.Abs, sp.Piecewise):
+            return expr_in
+        subs_f: Dict[Any, Any] = {
+            k: (v if isinstance(v, sp.Float) else sp.Float(float(v)))
+            for k, v in subs_nom.items()
+        }
+        if sp.pi not in subs_f:
+            subs_f[sp.pi] = sp.Float(math.pi)
+        memo: Dict[sp.Basic, sp.Basic] = {}
+
+        def _collapse(node: sp.Basic) -> sp.Basic:
+            if node in memo:
+                return memo[node]
+            if not node.args or not node.has(sp.Min, sp.Max, sp.Abs, sp.Piecewise):
+                memo[node] = node
+                return node
+            if isinstance(node, sp.Piecewise):
+                chosen_raw = node.args[-1][0]
+                for val_b, cond_b in node.args:
+                    if cond_b is sp.true or cond_b is True:
+                        chosen_raw = val_b
+                        break
+                    c_eval = cond_b.xreplace(subs_f)
+                    if c_eval not in (sp.true, sp.false, True, False):
+                        try:
+                            c_eval = c_eval.evalf()
+                        except Exception:
+                            pass
+                    try:
                         if bool(c_eval) is True:
-                            chosen = val_b
+                            chosen_raw = val_b
                             break
-                    cur_e = cur_e.xreplace({sub: chosen})
-                    replaced_any = True
-                    break
-            if not replaced_any:
-                break
-        return cur_e
+                    except TypeError:
+                        continue
+                res = _collapse(chosen_raw)
+                memo[node] = res
+                return res
+            if isinstance(node, sp.Min) and len(node.args) >= 2:
+                c_args = [_collapse(a) for a in node.args]
+                res = min(c_args, key=lambda a: _fast_eval_float(a, subs_f))
+                memo[node] = res
+                return res
+            if isinstance(node, sp.Max) and len(node.args) >= 2:
+                c_args = [_collapse(a) for a in node.args]
+                res = max(c_args, key=lambda a: _fast_eval_float(a, subs_f))
+                memo[node] = res
+                return res
+            if isinstance(node, sp.Abs) and len(node.args) == 1:
+                inner = _collapse(node.args[0])
+                v_a = _fast_eval_float(inner, subs_f)
+                res = inner if v_a >= 0.0 else -inner
+                memo[node] = res
+                return res
+            new_args = tuple(_collapse(a) for a in node.args)
+            res = node if all(na is oa for na, oa in zip(new_args, node.args)) else node.func(*new_args)
+            memo[node] = res
+            return res
+
+        return _collapse(expr_in)  # type: ignore[return-value]
+
+    @staticmethod
+    def _probe_blackbox_1d_response(
+        eval_at: Callable[[float], float],
+        x0: float,
+        y0: float,
+        data_type: Optional[str] = None,
+        bounds: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Optional[float], bool]:
+        """Estima `(secant_derivative, has_activity_witness)` en 1D sobre funciones `L2` / opacas.
+
+        Combina diferencia finita microscópica (exacta en funciones suaves) con una escalera
+        multiescala determinista y refinamiento multi-cuanto para funciones con cuantización,
+        redondeo (`round`, `ceil`, `floor`, `int`) o escalones, respetando cotas `[min, max]`
+        y tolerando guardas de dominio (`ValueError` / `ZeroDivisionError`) unilaterales.
+        """
+        b_min = float(bounds["min"]) if isinstance(bounds, dict) and bounds.get("min") is not None else None
+        b_max = float(bounds["max"]) if isinstance(bounds, dict) and bounds.get("max") is not None else None
+        if b_min is not None and b_max is not None and b_max < b_min:
+            b_min, b_max = b_max, b_min
+
+        def _try_eval(xv: float) -> Optional[float]:
+            if b_min is not None and xv < b_min - 1e-9:
+                return None
+            if b_max is not None and xv > b_max + 1e-9:
+                return None
+            try:
+                yv = float(eval_at(xv))
+            except UnboundSymbolicConstantError:
+                raise
+            except Exception:
+                return None
+            return yv if math.isfinite(yv) else None
+
+        if data_type == "boolean":
+            x_nom_b = 1.0 if round(x0) >= 1 else 0.0
+            x_alt_b = 0.0 if x_nom_b >= 1.0 else 1.0
+            if (b_min is not None and x_alt_b < b_min - 1e-9) or (b_max is not None and x_alt_b > b_max + 1e-9):
+                return None, False
+            y_nom_b = y0 if (math.isfinite(y0) and abs(x0 - x_nom_b) <= 1e-9) else _try_eval(x_nom_b)
+            y_alt_b = _try_eval(x_alt_b)
+            if y_nom_b is None or y_alt_b is None:
+                return None, False
+            dy_b = y_alt_b - y_nom_b
+            return dy_b / (x_alt_b - x_nom_b), abs(dy_b) > 1e-12
+
+        if data_type == "discrete":
+            x_nom_d = float(round(x0))
+            if b_min is not None and b_max is not None and round(b_max) <= round(b_min):
+                return None, False
+            y_nom_d = y0 if (math.isfinite(y0) and abs(x0 - x_nom_d) <= 1e-9) else _try_eval(x_nom_d)
+            any_valid_d = False
+            witness_d = False
+            min_implicit_lo = 1.0 if x_nom_d >= 1.0 else 0.0
+            for step_d in (1.0, 2.0, 5.0, 12.0):
+                hi_d = x_nom_d + step_d
+                lo_d = x_nom_d - step_d
+                can_hi = b_max is None or hi_d <= b_max + 1e-9
+                can_lo = (
+                    (lo_d >= b_min - 1e-9)
+                    if b_min is not None
+                    else (x_nom_d < 0.0 or lo_d >= min_implicit_lo - 1e-9)
+                )
+                y_hi_d = _try_eval(hi_d) if can_hi else None
+                y_lo_d = _try_eval(lo_d) if can_lo else None
+                if y_hi_d is not None and y_nom_d is not None and abs(y_hi_d - y_nom_d) > 1e-12:
+                    witness_d = True
+                if y_lo_d is not None and y_nom_d is not None and abs(y_lo_d - y_nom_d) > 1e-12:
+                    witness_d = True
+                slope_d: Optional[float] = None
+                if y_hi_d is not None and y_lo_d is not None:
+                    slope_d = (y_hi_d - y_lo_d) / (hi_d - lo_d)
+                elif y_hi_d is not None and y_nom_d is not None:
+                    slope_d = (y_hi_d - y_nom_d) / (hi_d - x_nom_d)
+                elif y_lo_d is not None and y_nom_d is not None:
+                    slope_d = (y_nom_d - y_lo_d) / (x_nom_d - lo_d)
+                if slope_d is not None and math.isfinite(slope_d):
+                    any_valid_d = True
+                    if abs(slope_d) > 1e-12 or witness_d:
+                        return slope_d, True
+            return (0.0 if any_valid_d else None), witness_d
+
+        if b_min is not None and b_max is not None and b_max <= b_min + 1e-12:
+            return None, False
+
+        span = (b_max - b_min) if (b_min is not None and b_max is not None and b_max > b_min) else None
+        h0 = max(1e-6, 1e-5 * abs(x0))
+        if span is not None:
+            h0 = min(h0, 0.25 * span)
+
+        macro_factors = (1e-4, 1e-3, 1e-2, 5e-2, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0)
+        unit_scale = min(1.0, span) if span is not None else 1.0
+        if abs(x0) >= 1.0:
+            scales = [abs(x0)]
+            h_cap = 4.0 * abs(x0)
+        elif abs(x0) > 1e-9:
+            scales = [abs(x0), unit_scale]
+            h_cap = 4.0 * max(abs(x0), unit_scale)
+        else:
+            scales = [unit_scale]
+            h_cap = 4.0 * unit_scale
+        if span is not None:
+            h_cap = min(h_cap, span)
+
+        raw_steps = sorted(
+            {round(s * f, 14) for s in scales for f in macro_factors if h0 * 1.5 < s * f <= h_cap + 1e-12}
+        )
+        h_ladder = [h0] + raw_steps
+        y0_eff = y0 if math.isfinite(y0) else _try_eval(x0)
+        min_side_dx = max(
+            1e-15,
+            min(0.25 * h0, 0.05 * span) if span is not None else 0.25 * h0,
+        )
+
+        def _eval_interval(h_step: float) -> Tuple[Optional[float], Optional[float], bool, bool]:
+            hi_c = min(x0 + h_step, b_max) if b_max is not None else (x0 + h_step)
+            lo_c = max(x0 - h_step, b_min) if b_min is not None else (x0 - h_step)
+            y_hi = _try_eval(hi_c) if (hi_c - x0) >= min_side_dx else None
+            y_lo = _try_eval(lo_c) if (x0 - lo_c) >= min_side_dx else None
+            moved = False
+            if y0_eff is not None:
+                if y_hi is not None and abs(y_hi - y0_eff) > 1e-12:
+                    moved = True
+                if y_lo is not None and abs(y_lo - y0_eff) > 1e-12:
+                    moved = True
+            if y_hi is not None and y_lo is not None and hi_c > lo_c + 1e-15:
+                dy_v = y_hi - y_lo
+                if abs(dy_v) > 1e-12:
+                    moved = True
+                is_sym = abs((hi_c - x0) - (x0 - lo_c)) <= 1e-12 * max(1.0, h_step)
+                return dy_v, hi_c - lo_c, moved, (moved and is_sym and abs(dy_v) <= 1e-12)
+            if y_hi is not None and y0_eff is not None and (hi_c - x0) >= min_side_dx:
+                return y_hi - y0_eff, hi_c - x0, moved, False
+            if y_lo is not None and y0_eff is not None and (x0 - lo_c) >= min_side_dx:
+                return y0_eff - y_lo, x0 - lo_c, moved, False
+            return None, None, moved, False
+
+        any_valid_c = False
+        witness_c = False
+        for idx_h, h_cur in enumerate(h_ladder):
+            dy_c, dx_c, moved_c, sym_extremum = _eval_interval(h_cur)
+            if moved_c:
+                witness_c = True
+            if dy_c is None or dx_c is None or dx_c <= 0.0:
+                continue
+            any_valid_c = True
+            if abs(dy_c) <= 1e-12:
+                if sym_extremum:
+                    return 0.0, True
+                continue
+
+            slope_c = dy_c / dx_c
+            if idx_h == 0:
+                cliff_thresh = 50.0 * max(1.0, abs(y0_eff or 0.0)) / max(abs(x0), unit_scale, 1e-6)
+                if abs(slope_c) > cliff_thresh and h_cap > h_cur * 10.0:
+                    dy_10, dx_10, _, _ = _eval_interval(min(10.0 * h_cur, h_cap))
+                    if (
+                        dy_10 is not None
+                        and dx_10 is not None
+                        and abs(abs(dy_10) - abs(dy_c)) <= 1e-9 * max(1.0, abs(dy_c))
+                    ):
+                        h_mac = min(max(0.1 * max(abs(x0), unit_scale), 100.0 * h_cur), h_cap)
+                        dy_mac, dx_mac, _, _ = _eval_interval(h_mac)
+                        if dy_mac is not None and dx_mac is not None and dx_mac > 0.0 and abs(dy_mac) > 1e-12:
+                            return dy_mac / dx_mac, True
+                return slope_c, True
+
+            h_ref = min(8.0 * h_cur, h_cap)
+            if h_ref > h_cur * 1.5:
+                dy_ref, dx_ref, _, _ = _eval_interval(h_ref)
+                if (
+                    dy_ref is not None
+                    and dx_ref is not None
+                    and dx_ref > 0.0
+                    and abs(dy_ref) > abs(dy_c)
+                    and dy_ref * dy_c > 0.0
+                ):
+                    return dy_ref / dx_ref, True
+            return slope_c, True
+
+        return (0.0 if any_valid_c else None), witness_c
+
+    @classmethod
+    def _probe_dag_path_blackbox(
+        cls,
+        graph: CausalGraph,
+        eval_dag: nx.DiGraph,
+        compiled_fns: Dict[str, Tuple[List[str], Callable[..., Any]]],
+        nominal_state: Dict[str, float],
+        source: str,
+        target: str,
+    ) -> Tuple[Optional[float], bool]:
+        """Evalúa `(secant_derivative, has_activity_witness)` mediante cirugía `do(source=x')` sobre `eval_dag`."""
+        if not nx.is_directed_acyclic_graph(eval_dag):
+            return None, False
+        x0 = float(nominal_state.get(source, 0.0))
+        y0 = float(nominal_state.get(target, math.nan))
+        src_node = graph.nodes.get(source)
+        m_dag = nx.DiGraph()
+        for nid_m in eval_dag.nodes:
+            m_dag.add_node(nid_m)
+        for u_m, v_m in eval_dag.edges:
+            if v_m != source:
+                m_dag.add_edge(u_m, v_m)
+
+        def _eval_do_src(xv: float) -> float:
+            st = cls._evaluate_forward_with_do(graph, m_dag, compiled_fns, interventions={source: xv})
+            return float(st[target])
+
+        return cls._probe_blackbox_1d_response(
+            eval_at=_eval_do_src,
+            x0=x0,
+            y0=y0,
+            data_type=src_node.data_type if src_node else None,
+            bounds=src_node.bounds if src_node else None,
+        )
 
     @classmethod
     def _populate_local_edge_sensitivities(
@@ -818,6 +1098,7 @@ class ActorDBOracle:
             return r_dict
 
         subs_nom = {syms[k]: float(nominal_state[k]) for k in nominal_state if k in syms}
+        active_branch_cache: Dict[str, Optional[sp.Expr]] = {}
         for e in edges:
             if e.get("sensitivity_weight") is not None or e.get("type", "exact_code") == "empirical_data":
                 continue
@@ -827,45 +1108,131 @@ class ActorDBOracle:
                 continue
 
             local_w: Optional[float] = None
-            if v in mechanisms and u in syms:
-                try:
-                    act_e = cls._select_active_branch(mechanisms[v], subs_nom)
-                    deriv_e = sp.diff(act_e, syms[u])
-                    val_f = float(deriv_e.evalf(subs=subs_nom))
-                    if math.isfinite(val_f):
-                        local_w = round(val_f, 8)
-                except Exception:
-                    local_w = None
-            elif compiled_fns and v in compiled_fns:
+            if v in mechanisms and u in syms and len(str(mechanisms[v])) <= 1800:
+                if v not in active_branch_cache:
+                    try:
+                        active_branch_cache[v] = cls._select_active_branch(mechanisms[v], subs_nom)
+                    except Exception:
+                        active_branch_cache[v] = None
+                act_e = active_branch_cache[v]
+                if act_e is not None:
+                    try:
+                        if syms[u] not in act_e.free_symbols:
+                            local_w = 0.0
+                        else:
+                            deriv_e = sp.diff(act_e, syms[u])
+                            val_f = _fast_eval_float(deriv_e, subs_nom)
+                            if math.isfinite(val_f):
+                                local_w = round(val_f, 8)
+                    except Exception:
+                        local_w = None
+            if local_w is None and compiled_fns and v in compiled_fns:
                 arg_names, py_fn = compiled_fns[v]
                 if u in arg_names:
                     u_idx = arg_names.index(u)
                     base_args = [float(nominal_state.get(a, 0.0)) for a in arg_names]
                     x0 = base_args[u_idx]
+                    y0 = float(nominal_state.get(v, math.nan))
                     u_node = graph.nodes.get(u)
-                    is_disc = bool(u_node and u_node.data_type == "discrete")
-                    eps = 1.0 if is_disc else max(1e-6, 1e-5 * abs(x0))
-                    try:
-                        args_hi = list(base_args)
-                        args_lo = list(base_args)
-                        args_hi[u_idx] = x0 + eps
-                        args_lo[u_idx] = x0 - eps
-                        val_f = (float(py_fn(*args_hi)) - float(py_fn(*args_lo))) / (2.0 * eps)
-                        if math.isfinite(val_f):
-                            local_w = round(val_f, 8)
-                    except Exception:
-                        try:
-                            args_hi = list(base_args)
-                            args_hi[u_idx] = x0 + eps
-                            val_f = (float(py_fn(*args_hi)) - float(py_fn(*base_args))) / eps
-                            if math.isfinite(val_f):
-                                local_w = round(val_f, 8)
-                        except Exception:
-                            local_w = None
+
+                    def _eval_local_u(
+                        xv: float,
+                        _base: List[float] = base_args,
+                        _idx: int = u_idx,
+                        _fn: Callable[..., Any] = py_fn,
+                    ) -> float:
+                        args_p = list(_base)
+                        args_p[_idx] = xv
+                        return float(_fn(*args_p))
+
+                    val_f, _ = cls._probe_blackbox_1d_response(
+                        eval_at=_eval_local_u,
+                        x0=x0,
+                        y0=y0,
+                        data_type=u_node.data_type if u_node else None,
+                        bounds=u_node.bounds if u_node else None,
+                    )
+                    if val_f is not None and math.isfinite(val_f):
+                        local_w = round(val_f, 8)
 
             if local_w is not None:
                 e["sensitivity_weight"] = local_w
         return r_dict
+
+    @staticmethod
+    def _expand_remaining_state_ancestors(
+        expr_in: sp.Expr,
+        dag: nx.DiGraph,
+        syms: Dict[str, sp.Symbol],
+        mechanisms: Dict[str, sp.Expr],
+        already_expanded_ids: Set[str],
+    ) -> Optional[sp.Expr]:
+        """Sustituye símbolos de estado intermedios fuera de `already_expanded_ids` por sus ecuaciones aguas arriba."""
+        rem_state_ids = [
+            str(fs)
+            for fs in expr_in.free_symbols
+            if str(fs) in mechanisms and str(fs) not in already_expanded_ids
+        ]
+        if not rem_state_ids:
+            return expr_in
+        up_nodes: Set[str] = set(rem_state_ids)
+        for r_sid in rem_state_ids:
+            if dag.has_node(r_sid):
+                up_nodes.update(nx.ancestors(dag, r_sid))
+        up_exp: Dict[str, sp.Expr] = {}
+        for u_nid in nx.topological_sort(dag.subgraph(up_nodes)):
+            if u_nid not in mechanisms:
+                up_exp[u_nid] = syms[u_nid]
+            else:
+                u_raw = mechanisms[u_nid]
+                if len(str(u_raw)) > 1000:
+                    return None
+                u_map = {syms[k]: up_exp[k] for k in up_exp if k in syms and k != u_nid}
+                up_exp[u_nid] = u_raw.xreplace(u_map)
+                if len(str(up_exp[u_nid])) > 1200:
+                    return None
+        return expr_in.xreplace(
+            {syms[k]: up_exp[k] for k in rem_state_ids if k in up_exp and k in syms}
+        )
+
+    @staticmethod
+    def _has_piecewise_condition_dependence(expr_in: sp.Expr, sym_src: sp.Symbol) -> bool:
+        """Retorna True si `sym_src` gobierna al menos una condición activa no degenerada de `sp.Piecewise`.
+
+        En SymPy, `sp.diff(Piecewise((v1, c1(x)), (v2, True)), x)` diferencia cada rama ignorando los saltos
+        de Dirac en la frontera `c1(x)`, devolviendo `0` cuando las ramas son localmente constantes en `x`
+        aunque `v1 != v2` (p. ej. escalones de tarifa o umbrales de régimen físico).
+        """
+        if not expr_in.has(sp.Piecewise) or sym_src not in expr_in.free_symbols:
+            return False
+        try:
+            simp_e = _fast_simplify(expr_in) if len(str(expr_in)) <= 2400 else expr_in
+        except Exception:
+            simp_e = expr_in
+        if sym_src not in simp_e.free_symbols or not simp_e.has(sp.Piecewise):
+            return False
+        for pw in simp_e.atoms(sp.Piecewise):
+            if len(pw.args) < 2 or sym_src not in pw.free_symbols:
+                continue
+            cond_has_sym = any(
+                cond_b not in (sp.true, sp.false, True, False) and sym_src in cond_b.free_symbols
+                for _, cond_b in pw.args
+            )
+            if not cond_has_sym:
+                continue
+            branch_vals = [val_b for val_b, cond_b in pw.args if cond_b not in (sp.false, False)]
+            if len(branch_vals) < 2:
+                continue
+            first_v = branch_vals[0]
+            for v_b in branch_vals[1:]:
+                if v_b == first_v:
+                    continue
+                try:
+                    if _fast_simplify(v_b - first_v) != 0:
+                        return True
+                except Exception:
+                    return True
+        return False
 
     @classmethod
     def _symbolic_and_numeric_derivative(
@@ -878,6 +1245,8 @@ class ActorDBOracle:
         target: str,
         graph: Optional[CausalGraph] = None,
         compiled_fns: Optional[Dict[str, Tuple[List[str], Callable[..., Any]]]] = None,
+        need_symbolic_str: bool = True,
+        need_numeric_val: bool = True,
     ) -> Tuple[Optional[str], Optional[float], bool]:
         """Calcula d(target)/d(source) simbólica y numérica exacta en el estado nominal.
 
@@ -888,33 +1257,39 @@ class ActorDBOracle:
         if not dag.has_node(source) or not dag.has_node(target) or not nx.has_path(dag, source, target):
             return "0", 0.0, True
 
-        # Si algún nodo en los caminos dirigidos de `source` a `target` carece de expresión simbólica
-        # (ej. `_blackbox_callables` o arista empírica pura), JAMÁS reclamar derivada simbólica idénticamente nula!
-        between_nodes = nx.descendants(dag, source) & (nx.ancestors(dag, target) | {target})
+        # Si algún nodo en los caminos dirigidos de `source` a `target` carece de expresión simbólica exacta
+        # (ej. `_blackbox_callables`, sustitutos `blackbox_surrogates` o arista empírica pura),
+        # JAMÁS reclamar derivada simbólica idénticamente nula!
+        surr_map = (graph.metadata or {}).get("blackbox_surrogates", {}) if graph is not None else {}
+        target_cone = nx.ancestors(dag, target) | {target}
+        between_nodes = nx.descendants(dag, source) & target_cone
+        has_surrogate_between = bool(surr_map and any(n in surr_map for n in between_nodes))
         if any(n not in mechanisms for n in between_nodes):
+            if not need_numeric_val:
+                return None, None, False
             if graph is not None and compiled_fns is not None:
                 try:
-                    x0 = float(nominal_state.get(source, 0.0))
-                    eps = max(1e-6, 1e-5 * abs(x0))
-                    m_dag = nx.DiGraph()
-                    for nid_m in dag.nodes:
-                        m_dag.add_node(nid_m)
-                    for u_m, v_m in dag.edges:
-                        if v_m != source:
-                            m_dag.add_edge(u_m, v_m)
-                    st_hi = cls._evaluate_forward_with_do(graph, m_dag, compiled_fns, interventions={source: x0 + eps})
-                    st_lo = cls._evaluate_forward_with_do(graph, m_dag, compiled_fns, interventions={source: x0 - eps})
-                    fd_val = (float(st_hi[target]) - float(st_lo[target])) / (2.0 * eps)
+                    fd_val, _ = cls._probe_dag_path_blackbox(
+                        graph, dag, compiled_fns, nominal_state, source, target
+                    )
                     return None, fd_val, False
                 except Exception:
                     return None, None, False
             return None, None, False
 
         try:
-            topo = list(nx.topological_sort(dag))
+            if target not in mechanisms:
+                return None, None, False
+
+            active_sub_nodes = {source} | between_nodes
+            use_sub_cone_only = (not need_symbolic_str) or (len(target_cone) > 120)
+            eval_nodes = active_sub_nodes if use_sub_cone_only else target_cone
+            topo = list(nx.topological_sort(dag.subgraph(eval_nodes)))
+
+            subs_nom = {syms[k]: nominal_state[k] for k in nominal_state if k in syms}
             expanded: Dict[str, sp.Expr] = {}
             expanded_active: Dict[str, sp.Expr] = {}
-            subs_nom = {syms[k]: nominal_state[k] for k in nominal_state if k in syms}
+            tree_too_large = False
 
             for nid in topo:
                 if nid == source or nid not in mechanisms:
@@ -922,37 +1297,189 @@ class ActorDBOracle:
                     expanded_active[nid] = syms[nid]
                 else:
                     raw_e = mechanisms[nid]
+                    if len(str(raw_e)) > 1000 or any(
+                        str(fs) in expanded and len(str(expanded[str(fs)])) > 600
+                        for fs in raw_e.free_symbols
+                    ):
+                        tree_too_large = True
+                        break
                     s_map = {syms[k]: expanded[k] for k in expanded if k in syms and k != nid}
                     expanded[nid] = raw_e.xreplace(s_map)
+                    if len(str(expanded[nid])) > 1200:
+                        tree_too_large = True
+                        break
 
                     act_e = cls._select_active_branch(raw_e, subs_nom)
                     s_act_map = {syms[k]: expanded_active[k] for k in expanded_active if k in syms and k != nid}
                     expanded_active[nid] = act_e.xreplace(s_act_map)
 
-            if target not in mechanisms:
-                return None, None, False
+            if tree_too_large:
+                if not need_numeric_val:
+                    return None, None, False
+                # Exact O(|E_sub|) forward-mode symbolic AD over `active_sub_nodes` (avoids O(|V|^2) blowup)
+                sub_topo = topo if eval_nodes is active_sub_nodes else list(
+                    nx.topological_sort(dag.subgraph(active_sub_nodes))
+                )
+                d_num: Dict[str, float] = {nid: (1.0 if nid == source else 0.0) for nid in sub_topo}
+                nonzero_syms: Set[sp.Symbol] = {syms[source]} if source in syms else set()
+                for nid in sub_topo:
+                    if nid == source or nid not in mechanisms:
+                        continue
+                    act_loc = cls._select_active_branch(mechanisms[nid], subs_nom)
+                    acc_d = 0.0
+                    for fs_sym in nonzero_syms & act_loc.free_symbols:
+                        p_id = str(fs_sym)
+                        loc_pd = _fast_eval_float(sp.diff(act_loc, fs_sym), subs_nom)
+                        acc_d += loc_pd * d_num[p_id]
+                    d_num[nid] = acc_d
+                    if abs(acc_d) > 0.0 and nid in syms:
+                        nonzero_syms.add(syms[nid])
+                return None, d_num.get(target, 0.0), False
+
+            def _is_global_zero_safe() -> bool:
+                if has_surrogate_between:
+                    return False
+                tgt_full: Optional[sp.Expr] = expanded[target]
+                if use_sub_cone_only and tgt_full is not None and tgt_full.has(sp.Piecewise):
+                    tgt_full = cls._expand_remaining_state_ancestors(
+                        tgt_full, dag, syms, mechanisms, active_sub_nodes
+                    )
+                if tgt_full is None:
+                    return False
+                return not cls._has_piecewise_condition_dependence(tgt_full, syms[source])
 
             raw_diff = sp.diff(expanded[target], syms[source])
-            is_zero = False
             if raw_diff == 0:
-                sym_out = "0"
-                is_zero = True
-            elif not raw_diff.has(sp.Min, sp.Max, sp.Piecewise, sp.Abs, sp.Derivative):
-                simp_d = sp.simplify(raw_diff)
-                sym_out = str(simp_d)
-                if simp_d == 0:
-                    is_zero = True
+                glob_zero = _is_global_zero_safe()
+                sym_zero = ("0" if (need_symbolic_str and not has_surrogate_between) else None)
+                return ("0" if glob_zero else sym_zero), 0.0, glob_zero
+
+            act_diff = sp.diff(expanded_active[target], syms[source])
+            num_val = _fast_eval_float(act_diff, subs_nom)
+
+            # Si solo expandimos `active_sub_nodes` y el valor numérico en `subs_nom` es ~0, expandir
+            # ancestros de cualquier símbolo de estado remanente en `raw_diff` para capturar `(w2 - 2*w1)*source == 0`
+            if (
+                use_sub_cone_only
+                and not has_surrogate_between
+                and (not math.isfinite(num_val) or abs(num_val) <= 1e-9)
+            ):
+                expanded_diff = cls._expand_remaining_state_ancestors(
+                    raw_diff, dag, syms, mechanisms, active_sub_nodes
+                )
+                if expanded_diff is not None:
+                    raw_diff = expanded_diff
+                    if raw_diff == 0:
+                        glob_zero_up = _is_global_zero_safe()
+                        sym_zero_up = "0" if (glob_zero_up or need_symbolic_str) else None
+                        return sym_zero_up, 0.0, glob_zero_up
+
+            is_zero = False
+            if not raw_diff.has(sp.Min, sp.Max, sp.Piecewise, sp.Abs, sp.Derivative):
+                if _has_non_integer_float_pow(raw_diff) and math.isfinite(num_val) and abs(num_val) > 1e-11:
+                    sym_out = str(raw_diff)
+                else:
+                    if not need_symbolic_str and math.isfinite(num_val) and abs(num_val) > 1e-9:
+                        sym_out = None
+                    else:
+                        simp_d = _fast_simplify(raw_diff)
+                        sym_out = str(simp_d)
+                        if simp_d == 0 and _is_global_zero_safe():
+                            is_zero = True
             else:
-                sym_out = str(raw_diff)
+                sym_out = str(raw_diff) if need_symbolic_str else None
 
             if is_zero:
                 return "0", 0.0, True
 
-            act_diff = sp.diff(expanded_active[target], syms[source])
-            num_val = float(act_diff.evalf(subs=subs_nom))
-            return sym_out, num_val, False
+            return (None if has_surrogate_between else sym_out), num_val, False
         except Exception:
             return None, None, False
+
+    @staticmethod
+    def _identify_opaque_nodes(
+        graph: CausalGraph,
+        dag: nx.DiGraph,
+    ) -> Tuple[Set[str], Set[str]]:
+        """Identifica `(opaque_nodes, unverified_or_unwired_opaque_nodes)` en `graph`.
+
+        Un nodo es deductivamente opaco (`L2` / caja negra / empírico / sin `symbolic_expr`) cuando
+        su mecanismo interno no está representado como ecuación simbólica exacta `L0/L1` verificada.
+        """
+        bb_map = getattr(graph, "_blackbox_callables", {}) or {}
+        surr_map = (graph.metadata or {}).get("blackbox_surrogates", {}) or {}
+        fid_rep = (graph.metadata or {}).get("fidelity_report")
+        fid_unv = set((fid_rep or {}).get("unverified_nodes") or []) if isinstance(fid_rep, dict) else set()
+        exact_pairs = {
+            (e.source, e.target) for e in graph.edges if e.type in ("exact_code", "discrete_rule")
+        }
+        emp_only_targets = {
+            e.target
+            for e in graph.edges
+            if e.type == "empirical_data" and (e.source, e.target) not in exact_pairs
+        }
+
+        opaque: Set[str] = set()
+        unverified_or_unwired: Set[str] = set()
+        for nid, node in graph.nodes.items():
+            is_unv = nid in fid_unv or (
+                isinstance(node.fidelity, dict) and not node.fidelity.get("verified", True)
+            )
+            is_unwired_stub = (
+                node.category in ("state", "target")
+                and not node.symbolic_expr
+                and nid not in bb_map
+                and nid not in surr_map
+                and nid not in emp_only_targets
+            )
+            if is_unv or is_unwired_stub:
+                unverified_or_unwired.add(nid)
+                opaque.add(nid)
+                continue
+            if (
+                nid in bb_map
+                or nid in surr_map
+                or nid in emp_only_targets
+                or (node.category in ("state", "target") and not node.symbolic_expr)
+            ):
+                opaque.add(nid)
+        return opaque, unverified_or_unwired
+
+    @classmethod
+    def _has_counterfactual_activity_witness(
+        cls,
+        graph: CausalGraph,
+        eval_dag: nx.DiGraph,
+        compiled_fns: Dict[str, Tuple[List[str], Callable[..., Any]]],
+        nominal_state: Dict[str, float],
+        source: str,
+        target: str,
+        numeric_deriv: Optional[float],
+    ) -> bool:
+        """Verifica si existe un testigo contrafactual finito `do(source=x')` que altere `target`."""
+        if numeric_deriv is not None and math.isfinite(numeric_deriv) and abs(numeric_deriv) > 1e-12:
+            return True
+        if not nx.is_directed_acyclic_graph(eval_dag) or target not in nominal_state:
+            return False
+        try:
+            _, has_w = cls._probe_dag_path_blackbox(
+                graph, eval_dag, compiled_fns, nominal_state, source, target
+            )
+            return has_w
+        except Exception:
+            return False
+
+    @staticmethod
+    def _compute_constraint_guard_nodes(graph: CausalGraph, dag: nx.DiGraph) -> Set[str]:
+        """Retorna los nodos que participan directa o ancestralmente en alguna restricción dura (`hard`)."""
+        guard_nodes: Set[str] = set()
+        for c_obj in graph.constraints.values():
+            if c_obj.type == "hard":
+                for v_id in _extract_identifiers(c_obj.expression):
+                    if v_id in dag:
+                        guard_nodes.add(v_id)
+                        guard_nodes.update(nx.ancestors(dag, v_id))
+        return guard_nodes
 
     @classmethod
     def _detect_dead_actors(
@@ -965,113 +1492,354 @@ class ActorDBOracle:
         target_id: str,
         compiled_fns: Optional[Dict[str, Tuple[List[str], Callable[..., Any]]]] = None,
     ) -> List[Dict[str, Any]]:
-        """Detecta actores muertos estructurales (T1-A), por cancelación algebraica (T1-B) y palancas desconectadas (T1-C)."""
-        constraint_guard_nodes: Set[str] = set()
-        for c_obj in graph.constraints.values():
-            if c_obj.type == "hard":
-                for v_id in _extract_identifiers(c_obj.expression):
-                    if v_id in dag:
-                        constraint_guard_nodes.add(v_id)
-                        constraint_guard_nodes.update(nx.ancestors(dag, v_id))
+        """Detecta actores muertos con clasificación epistémica explícita (`PROVEN_DEAD` vs `ABSTAIN_OPAQUE_CONE`).
+
+        Garantiza cero falsos positivos: cuando existen nodos `L2` / opacos / no verificados en el cono
+        causal que impiden probar deductivamente `d(target)/d(actor) == 0`, se abstiene explícitamente
+        con `ABSTAIN_OPAQUE_CONE`.
+        """
+        constraint_guard_nodes = cls._compute_constraint_guard_nodes(graph, dag)
+
+        full_dag = nx.DiGraph()
+        for nid_f in graph.nodes:
+            full_dag.add_node(nid_f)
+        for edge_f in graph.edges:
+            if edge_f.source in graph.nodes and edge_f.target in graph.nodes:
+                full_dag.add_edge(edge_f.source, edge_f.target)
+
+        cone_nodes = (nx.ancestors(dag, target_id) | {target_id}) if dag.has_node(target_id) else {target_id}
+        full_cone_nodes = (
+            (nx.ancestors(full_dag, target_id) | {target_id}) if full_dag.has_node(target_id) else {target_id}
+        )
+        opaque_nodes, unverified_or_unwired = cls._identify_opaque_nodes(graph, dag)
+        opaque_in_cone = cone_nodes & opaque_nodes
+        unv_in_cone = sorted(cone_nodes & unverified_or_unwired)
+
+        bb_map = getattr(graph, "_blackbox_callables", {}) or {}
+        surr_map = (graph.metadata or {}).get("blackbox_surrogates", {}) or {}
+        bb_cone_args: Dict[str, List[str]] = {}
+        for op_id in sorted(cone_nodes & set(bb_map.keys())):
+            if dag.in_degree(op_id) == 0:
+                for arg_n in bb_map[op_id][0]:
+                    bb_cone_args.setdefault(arg_n, []).append(op_id)
 
         unclassified_set: Set[str] = set((graph.metadata or {}).get("unclassified_leaves") or [])
         dead_list: List[Dict[str, Any]] = []
+        fns_eff = compiled_fns or {}
+
         for nid, node in graph.nodes.items():
             if nid == target_id or node.category == "target":
                 continue
             if node.category == "exogenous" and nid not in unclassified_set:
                 continue
+            if nid in constraint_guard_nodes:
+                continue
 
-            has_target_path = dag.has_node(nid) and dag.has_node(target_id) and nx.has_path(dag, nid, target_id)
-            guards_constraint = nid in constraint_guard_nodes
+            file_ref = node.source_reference.file if node.source_reference else None
+            line_ref = node.source_reference.line_range if node.source_reference else None
 
             if node.category == "state":
-                if not has_target_path and not guards_constraint:
-                    dead_list.append({
-                        "node": nid,
-                        "category": node.category,
-                        "subtype": "T1-A_STRUCTURAL_ORPHAN",
-                        "file": node.source_reference.file if node.source_reference else None,
-                        "line_range": node.source_reference.line_range if node.source_reference else None,
-                        "reason": (
-                            f"State actor '{nid}' has no directed causal path to target '{target_id}' "
-                            f"and participates in no hard invariant."
-                        ),
-                    })
-                elif has_target_path and not guards_constraint:
-                    _, _, is_zero = cls._symbolic_and_numeric_derivative(
-                        dag, syms, mechanisms, nominal_state, nid, target_id, graph=graph, compiled_fns=compiled_fns
-                    )
-                    if is_zero:
-                        dead_list.append({
-                            "node": nid,
-                            "category": node.category,
-                            "subtype": "T1-B_ALGEBRAIC_PATH_CANCELLATION",
-                            "file": node.source_reference.file if node.source_reference else None,
-                            "line_range": node.source_reference.line_range if node.source_reference else None,
-                            "reason": (
-                                f"State actor '{nid}' has topological path(s) to '{target_id}', "
-                                f"but its total derivative cancels identically (d({target_id})/d({nid}) == 0)."
-                            ),
-                        })
+                orphan_subtype = "T1-A_STRUCTURAL_ORPHAN"
+                cancel_subtype = "T1-B_ALGEBRAIC_PATH_CANCELLATION"
+                role_label = f"State actor '{nid}'"
             elif node.category == "control":
-                if not has_target_path and not guards_constraint:
+                orphan_subtype = "T1-C_DISCONNECTED_CONTROL"
+                cancel_subtype = "T1-C_DISCONNECTED_CONTROL"
+                role_label = f"Control lever '{nid}'"
+            else:
+                orphan_subtype = "T1-C_DISCONNECTED_INPUT"
+                cancel_subtype = "T1-B_ALGEBRAIC_PATH_CANCELLATION"
+                role_label = f"Unclassified leaf parameter '{nid}'"
+
+            has_target_path = dag.has_node(nid) and dag.has_node(target_id) and nx.has_path(dag, nid, target_id)
+            has_emp_only_path = (
+                not has_target_path
+                and full_dag.has_node(nid)
+                and full_dag.has_node(target_id)
+                and nx.has_path(full_dag, nid, target_id)
+            )
+            implicit_bb_consumers = bb_cone_args.get(nid, [])
+
+            if not has_target_path:
+                # 1. Vínculo puramente empírico o argumento implícito de callable L2 en el cono
+                if has_emp_only_path or implicit_bb_consumers:
+                    emp_blockers = sorted(
+                        (nx.descendants(full_dag, nid) & full_cone_nodes & opaque_nodes)
+                        | set(implicit_bb_consumers)
+                    ) or [target_id]
+                    if not unv_in_cone and cls._has_counterfactual_activity_witness(
+                        graph, full_dag, fns_eff, nominal_state, nid, target_id, None
+                    ):
+                        continue
                     dead_list.append({
                         "node": nid,
                         "category": node.category,
-                        "subtype": "T1-C_DISCONNECTED_CONTROL",
-                        "file": node.source_reference.file if node.source_reference else None,
-                        "line_range": node.source_reference.line_range if node.source_reference else None,
+                        "subtype": "ABSTAIN_OPAQUE_CONE",
+                        "candidate_subtype": orphan_subtype,
+                        "epistemic_status": "ABSTAIN_OPAQUE_CONE",
+                        "opaque_blockers": emp_blockers,
+                        "file": file_ref,
+                        "line_range": line_ref,
                         "reason": (
-                            f"Control lever '{nid}' is causally disconnected from target '{target_id}' "
-                            f"and from all hard constraints."
+                            f"{role_label} cannot be deductively certified dead toward '{target_id}' "
+                            f"because opaque/empirical cone node(s) {emp_blockers} block symbolic verification."
                         ),
                     })
-                elif has_target_path and not guards_constraint:
-                    _, _, is_zero = cls._symbolic_and_numeric_derivative(
-                        dag, syms, mechanisms, nominal_state, nid, target_id, graph=graph, compiled_fns=compiled_fns
-                    )
-                    if is_zero:
-                        dead_list.append({
-                            "node": nid,
-                            "category": node.category,
-                            "subtype": "T1-C_DISCONNECTED_CONTROL",
-                            "file": node.source_reference.file if node.source_reference else None,
-                            "line_range": node.source_reference.line_range if node.source_reference else None,
-                            "reason": (
-                                f"Control lever '{nid}' has identically zero total derivative toward '{target_id}'."
-                            ),
-                        })
-            elif node.category == "exogenous" and nid in unclassified_set:
-                if not has_target_path and not guards_constraint:
+                    continue
+
+                # 2. Co-métrica proyectada de una misma simulación L2 o cono con nodos no verificados/sin cablear
+                is_co_l2_metric = bool(opaque_in_cone) and (nid in opaque_nodes)
+                if unv_in_cone or is_co_l2_metric:
+                    blockers_unv = unv_in_cone if unv_in_cone else sorted(opaque_in_cone)
                     dead_list.append({
                         "node": nid,
                         "category": node.category,
-                        "subtype": "T1-C_DISCONNECTED_INPUT",
-                        "file": node.source_reference.file if node.source_reference else None,
-                        "line_range": node.source_reference.line_range if node.source_reference else None,
+                        "subtype": "ABSTAIN_OPAQUE_CONE",
+                        "candidate_subtype": orphan_subtype,
+                        "epistemic_status": "ABSTAIN_OPAQUE_CONE",
+                        "opaque_blockers": blockers_unv,
+                        "file": file_ref,
+                        "line_range": line_ref,
                         "reason": (
-                            f"Unclassified leaf parameter '{nid}' has no directed causal path to target '{target_id}' "
-                            f"and participates in no hard invariant."
+                            f"{role_label} has no explicit symbolic path to '{target_id}', "
+                            f"but opaque/L2 cone node(s) {blockers_unv} prevent deductive dead-actor proof."
                         ),
                     })
-                elif has_target_path and not guards_constraint:
-                    _, _, is_zero = cls._symbolic_and_numeric_derivative(
-                        dag, syms, mechanisms, nominal_state, nid, target_id, graph=graph, compiled_fns=compiled_fns
+                    continue
+
+                # 3. Huérfano estructural demostrado deductivamente (`PROVEN_DEAD`)
+                if node.category == "control":
+                    orphan_reason = (
+                        f"Control lever '{nid}' is causally disconnected from target '{target_id}' "
+                        f"and from all hard constraints."
                     )
-                    if is_zero:
-                        dead_list.append({
-                            "node": nid,
-                            "category": node.category,
-                            "subtype": "T1-B_ALGEBRAIC_PATH_CANCELLATION",
-                            "file": node.source_reference.file if node.source_reference else None,
-                            "line_range": node.source_reference.line_range if node.source_reference else None,
-                            "reason": (
-                                f"Unclassified leaf parameter '{nid}' has topological path(s) to '{target_id}', "
-                                f"but its total derivative cancels identically (d({target_id})/d({nid}) == 0)."
-                            ),
-                        })
+                else:
+                    orphan_reason = (
+                        f"{role_label} has no directed causal path to target '{target_id}' "
+                        f"and participates in no hard invariant."
+                    )
+                dead_list.append({
+                    "node": nid,
+                    "category": node.category,
+                    "subtype": orphan_subtype,
+                    "epistemic_status": "PROVEN_DEAD",
+                    "opaque_blockers": [],
+                    "file": file_ref,
+                    "line_range": line_ref,
+                    "reason": orphan_reason,
+                })
+                continue
+
+            # `has_target_path == True`: inspeccionar tanto `dag` como `full_dag` (aristas empíricas / args implícitos)
+            between_cone = nx.descendants(dag, nid) & cone_nodes
+            full_between_opaque = (
+                (nx.descendants(full_dag, nid) & full_cone_nodes & opaque_nodes)
+                if full_dag.has_node(nid)
+                else set()
+            ) | set(implicit_bb_consumers)
+            path_opaque_blockers = sorted((between_cone & opaque_nodes) | full_between_opaque)
+
+            if path_opaque_blockers:
+                has_unv_blocker = any(b in unverified_or_unwired for b in path_opaque_blockers) or bool(unv_in_cone)
+                has_pure_surr_blocker = any((b in surr_map and b not in bb_map) for b in path_opaque_blockers)
+                if has_pure_surr_blocker and not has_unv_blocker:
+                    _, num_d_surr, _ = cls._symbolic_and_numeric_derivative(
+                        dag,
+                        syms,
+                        mechanisms,
+                        nominal_state,
+                        nid,
+                        target_id,
+                        graph=graph,
+                        compiled_fns=compiled_fns,
+                        need_symbolic_str=False,
+                        need_numeric_val=True,
+                    )
+                    if num_d_surr is not None and math.isfinite(num_d_surr) and abs(num_d_surr) > 1e-12:
+                        continue
+                elif not has_unv_blocker:
+                    eval_dag_w = full_dag if full_between_opaque else dag
+                    if cls._has_counterfactual_activity_witness(
+                        graph, eval_dag_w, fns_eff, nominal_state, nid, target_id, None
+                    ):
+                        continue
+                dead_list.append({
+                    "node": nid,
+                    "category": node.category,
+                    "subtype": "ABSTAIN_OPAQUE_CONE",
+                    "candidate_subtype": cancel_subtype,
+                    "epistemic_status": "ABSTAIN_OPAQUE_CONE",
+                    "opaque_blockers": path_opaque_blockers,
+                    "file": file_ref,
+                    "line_range": line_ref,
+                    "reason": (
+                        f"{role_label} exhibits zero or indeterminate local sensitivity toward '{target_id}' "
+                        f"at the nominal state, but opaque/L2 cone node(s) {path_opaque_blockers} prevent "
+                        f"deductively proving global causal cancellation."
+                    ),
+                })
+                continue
+
+            _sym_d, _num_d, is_zero = cls._symbolic_and_numeric_derivative(
+                dag,
+                syms,
+                mechanisms,
+                nominal_state,
+                nid,
+                target_id,
+                graph=graph,
+                compiled_fns=compiled_fns,
+                need_symbolic_str=False,
+                need_numeric_val=False,
+            )
+
+            if is_zero:
+                if node.category == "control":
+                    cancel_reason = (
+                        f"Control lever '{nid}' has identically zero total derivative toward '{target_id}'."
+                    )
+                else:
+                    cancel_reason = (
+                        f"{role_label} has topological path(s) to '{target_id}', "
+                        f"but its total derivative cancels identically (d({target_id})/d({nid}) == 0)."
+                    )
+                dead_list.append({
+                    "node": nid,
+                    "category": node.category,
+                    "subtype": cancel_subtype,
+                    "epistemic_status": "PROVEN_DEAD",
+                    "opaque_blockers": [],
+                    "file": file_ref,
+                    "line_range": line_ref,
+                    "reason": cancel_reason,
+                })
         return dead_list
+
+    @staticmethod
+    def _compute_structural_bottlenecks(
+        graph: CausalGraph,
+        dag: nx.DiGraph,
+        resolved_target: str,
+        ancestors_set: Set[str],
+        nominal_state: Dict[str, float],
+        adjoints_fallback: Dict[str, float],
+        s_target: float,
+        proven_dead_ids: Set[str],
+        syms: Optional[Dict[str, sp.Symbol]] = None,
+        mechanisms: Optional[Dict[str, sp.Expr]] = None,
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, int], nx.DiGraph]:
+        """Calcula el árbol de post-dominadores exacto de Lengauer-Tarjan sobre el cono causal activo invertido
+        desde `resolved_target` e identifica los cuellos de botella estructurales intermedios.
+
+        Retorna `(bottlenecks, depth_from_target, active_cone_sub)`.
+        """
+        cone_nodes = ancestors_set | {resolved_target}
+        cone_sub = nx.DiGraph()
+        rev_full_cone = nx.DiGraph()
+        for nid in cone_nodes:
+            cone_sub.add_node(nid)
+            rev_full_cone.add_node(nid)
+        for u, v in dag.edges():
+            if u in cone_nodes and v in cone_nodes:
+                cone_sub.add_edge(u, v)
+                rev_full_cone.add_edge(v, u)
+
+        depth_from_target: Dict[str, int] = dict(
+            nx.single_source_shortest_path_length(rev_full_cone, resolved_target)
+        )
+        if not ancestors_set:
+            return [], depth_from_target, cone_sub
+
+        # Podar ramas muertas demostradas (`PROVEN_DEAD`) y aristas simbólicas localmente nulas
+        # antes de ejecutar Lengauer-Tarjan para impedir falsos bypasses fantasma e inflación del cono.
+        surr_map = (graph.metadata or {}).get("blackbox_surrogates", {}) or {}
+        active_dag = nx.DiGraph()
+        for nid in cone_nodes:
+            if nid == resolved_target or nid not in proven_dead_ids:
+                active_dag.add_node(nid)
+        for u, v in cone_sub.edges():
+            if not active_dag.has_node(u) or not active_dag.has_node(v):
+                continue
+            if (
+                mechanisms is not None
+                and syms is not None
+                and v in mechanisms
+                and v not in surr_map
+                and u in syms
+                and syms[u] not in mechanisms[v].free_symbols
+            ):
+                continue
+            active_dag.add_edge(u, v)
+
+        active_ancestors = (
+            nx.ancestors(active_dag, resolved_target) if active_dag.has_node(resolved_target) else set()
+        )
+        if not active_ancestors:
+            empty_active = nx.DiGraph()
+            empty_active.add_node(resolved_target)
+            return [], depth_from_target, empty_active
+
+        active_cone_nodes = active_ancestors | {resolved_target}
+        active_cone_sub = active_dag.subgraph(active_cone_nodes).copy()
+        rev_cone = active_cone_sub.reverse(copy=True)
+        active_depth_from_target: Dict[str, int] = dict(
+            nx.single_source_shortest_path_length(rev_cone, resolved_target)
+        )
+
+        idom = nx.immediate_dominators(rev_cone, resolved_target)
+        dom_tree = nx.DiGraph()
+        for nid in active_cone_nodes:
+            dom_tree.add_node(nid)
+        for nid, dom in idom.items():
+            if nid != resolved_target and dom in active_cone_nodes:
+                dom_tree.add_edge(dom, nid)
+
+        dominated_cone_size: Dict[str, int] = {}
+        for nid in reversed(list(nx.topological_sort(dom_tree))):
+            size = 0
+            for child in dom_tree.successors(nid):
+                size += 1 + dominated_cone_size.get(child, 0)
+            dominated_cone_size[nid] = size
+
+        n_ancestors = max(1, len(active_ancestors))
+        bottlenecks: List[Dict[str, Any]] = []
+        for nid in active_ancestors:
+            if nid == resolved_target or nid in proven_dead_ids:
+                continue
+            dom_size = dominated_cone_size.get(nid, 0)
+            if dom_size < 1:
+                continue
+            node_obj = graph.nodes[nid]
+            tot_d = float(adjoints_fallback.get(nid, 0.0))
+            s_node = node_obj.characteristic_scale or max(1.0, abs(nominal_state.get(nid, 1.0)))
+            dim_elast = tot_d * (float(s_node) / max(float(s_target), 1e-6))
+            direct_dom = sorted(dom_tree.successors(nid))
+            all_dom = sorted(nx.descendants(dom_tree, nid))
+            bottlenecks.append({
+                "node": nid,
+                "category": node_obj.category,
+                "immediate_dominator": idom.get(nid),
+                "dominated_cone_size": dom_size,
+                "dominated_fraction": round(dom_size / n_ancestors, 6),
+                "direct_dominated_count": len(direct_dom),
+                "direct_dominated_actors": direct_dom[:64],
+                "dominated_actors": all_dom[:64],
+                "depth_to_target": int(active_depth_from_target.get(nid, depth_from_target.get(nid, 0))),
+                "in_degree": int(active_cone_sub.in_degree(nid)),
+                "out_degree": int(active_cone_sub.out_degree(nid)),
+                "total_derivative": round(tot_d, 6),
+                "dimensionless_elasticity": round(dim_elast, 6),
+            })
+
+        bottlenecks.sort(
+            key=lambda b: (
+                -b["dominated_cone_size"],
+                -b["in_degree"],
+                -abs(b["dimensionless_elasticity"]),
+                b["node"],
+            )
+        )
+        return bottlenecks, depth_from_target, active_cone_sub
 
     # ------------------------------------------------------------------
     # 1. Primitiva `TRACE` (`cge_trace`)
@@ -1084,8 +1852,27 @@ class ActorDBOracle:
         top_k_paths: int = 5,
         source_path: Optional[str] = None,
         graph_data: Optional[Dict[str, Any]] = None,
+        mode: Literal["full", "spine"] = "full",
+        max_depth: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Traza el linaje causal, derivadas totales exactas, ranking de palancas y actores muertos."""
+        """Traza el linaje causal, cuellos de botella dominadores, derivadas totales, palancas y actores muertos."""
+        if mode not in ("full", "spine"):
+            return _clean_json_val({
+                "status": "ERROR",
+                "error_code": "INVALID_TRACE_MODE",
+                "seal": "UNSUPPORTED",
+                "message": f"Invalid trace mode {mode!r}. Expected 'full' or 'spine'.",
+                "zero_hallucination_verified": True,
+            })
+        if max_depth is not None and (isinstance(max_depth, bool) or not isinstance(max_depth, int) or max_depth < 1):
+            return _clean_json_val({
+                "status": "ERROR",
+                "error_code": "INVALID_MAX_DEPTH",
+                "seal": "UNSUPPORTED",
+                "message": f"max_depth must be an integer >= 1 or None, got {max_depth!r}.",
+                "zero_hallucination_verified": True,
+            })
+
         hints_t = [source_id] if source_id else None
         graph, cache_hit, err = self.resolve_graph(
             source_path=source_path,
@@ -1131,7 +1918,19 @@ class ActorDBOracle:
             })
 
         k_clean = max(1, min(int(top_k_paths), 25))
-        dag, syms, mechanisms, compiled_fns = self._compile_graph_mechanisms(graph)
+        try:
+            dag, syms, mechanisms, compiled_fns = self._compile_graph_mechanisms(graph)
+        except UnboundSymbolicConstantError as exc:
+            return _clean_json_val({
+                "status": "ERROR",
+                "error_code": exc.error_code,
+                "seal": "UNSUPPORTED",
+                "system_id": graph.system_id,
+                "node_id": exc.node_id,
+                "unbound_symbols": exc.unbound_symbols,
+                "message": str(exc),
+                "zero_hallucination_verified": True,
+            })
 
         if not nx.is_directed_acyclic_graph(dag):
             cycles = [list(c) for c in nx.simple_cycles(dag)]
@@ -1148,6 +1947,17 @@ class ActorDBOracle:
 
         try:
             nominal_state = self._evaluate_forward_with_do(graph, dag, compiled_fns)
+        except UnboundSymbolicConstantError as exc:
+            return _clean_json_val({
+                "status": "ERROR",
+                "error_code": exc.error_code,
+                "seal": "UNSUPPORTED",
+                "system_id": graph.system_id,
+                "node_id": exc.node_id,
+                "unbound_symbols": exc.unbound_symbols,
+                "message": str(exc),
+                "zero_hallucination_verified": True,
+            })
         except (ZeroDivisionError, OverflowError, ValueError) as exc:
             return _clean_json_val({
                 "status": "ERROR",
@@ -1168,14 +1978,35 @@ class ActorDBOracle:
 
         ancestors_set = nx.ancestors(dag, resolved_target) if dag.has_node(resolved_target) else set()
         topo_ancestors = [nid for nid in nx.topological_sort(dag) if nid in ancestors_set]
+        cone_nodes = ancestors_set | {resolved_target}
 
         dead_actors = self._detect_dead_actors(
             graph, dag, syms, mechanisms, nominal_state, resolved_target, compiled_fns=compiled_fns
         )
-        dead_ids = {d["node"] for d in dead_actors}
+        proven_dead_ids = {
+            d["node"] for d in dead_actors if d.get("epistemic_status", "PROVEN_DEAD") == "PROVEN_DEAD"
+        }
+        dead_status_by_id = {d["node"]: d.get("epistemic_status", "PROVEN_DEAD") for d in dead_actors}
 
-        # Ranking de palancas de control con derivadas simbólicas/numéricas exactas
-        s_target = graph.nodes[resolved_target].characteristic_scale or max(1.0, abs(nominal_state.get(resolved_target, 1.0)))
+        s_target = graph.nodes[resolved_target].characteristic_scale or max(
+            1.0, abs(nominal_state.get(resolved_target, 1.0))
+        )
+
+        # 1. Árbol de dominadores de Lengauer-Tarjan sobre el cono causal activo invertido
+        all_bottlenecks, depth_from_target, cone_sub = self._compute_structural_bottlenecks(
+            graph=graph,
+            dag=dag,
+            resolved_target=resolved_target,
+            ancestors_set=ancestors_set,
+            nominal_state=nominal_state,
+            adjoints_fallback=adjoints_fallback,
+            s_target=float(s_target),
+            proven_dead_ids=proven_dead_ids,
+            syms=syms,
+            mechanisms=mechanisms,
+        )
+
+        # 2. Ranking de palancas de control con derivadas simbólicas/numéricas exactas
         control_ranking: List[Dict[str, Any]] = []
         for nid, node in graph.nodes.items():
             if node.category == "control":
@@ -1183,8 +2014,12 @@ class ActorDBOracle:
                     dag, syms, mechanisms, nominal_state, nid, resolved_target,
                     graph=graph, compiled_fns=compiled_fns,
                 )
-                tot_d = float(num_d) if num_d is not None else float(adjoints_fallback.get(nid, 0.0))
-                if is_zero:
+                tot_d = (
+                    float(num_d)
+                    if (num_d is not None and math.isfinite(num_d))
+                    else float(adjoints_fallback.get(nid, 0.0))
+                )
+                if is_zero or nid in proven_dead_ids:
                     tot_d = 0.0
                 s_ctrl = node.characteristic_scale or max(1.0, abs(nominal_state.get(nid, 1.0)))
                 dim_elast = tot_d * (float(s_ctrl) / max(float(s_target), 1e-6))
@@ -1193,78 +2028,576 @@ class ActorDBOracle:
                     "total_derivative": round(tot_d, 6),
                     "symbolic_derivative": sym_d,
                     "dimensionless_elasticity": round(dim_elast, 6),
-                    "is_dead": nid in dead_ids,
+                    "is_dead": nid in proven_dead_ids,
+                    "dead_epistemic_status": dead_status_by_id.get(nid, "ACTIVE"),
                     "top_paths": router.find_top_k_paths(nid, resolved_target, k=k_clean),
                 })
         control_ranking.sort(key=lambda r: abs(r["dimensionless_elasticity"]), reverse=True)
 
-        # Determinar sello epistémico en el cono causal de target_id
-        cone_nodes = ancestors_set | {resolved_target}
+        # 3. Rutas causales principales (controles activos o raíces exógenas en paquetes zero-config)
+        principal_paths_all: List[Dict[str, Any]] = []
+        seen_route_sources: Set[str] = set()
+        if (
+            source_id is not None
+            and source_id != resolved_target
+            and source_id in ancestors_set
+            and source_id not in proven_dead_ids
+        ):
+            src_paths_p = router.find_top_k_paths(source_id, resolved_target, k=1)
+            if src_paths_p:
+                p0 = src_paths_p[0]
+                principal_paths_all.append({
+                    "source": source_id,
+                    "source_category": graph.nodes[source_id].category,
+                    "path": list(p0["path"]),
+                    "length": int(p0["length"]),
+                    "cumulative_sensitivity": round(float(p0.get("cumulative_sensitivity", 0.0)), 6),
+                })
+                seen_route_sources.add(source_id)
+
+        live_ctrl_entries = [r for r in control_ranking if not r["is_dead"] and r["top_paths"]]
+        if live_ctrl_entries:
+            for r_c in live_ctrl_entries[:k_clean]:
+                cid_r = r_c["control"]
+                if cid_r in seen_route_sources:
+                    continue
+                p0 = r_c["top_paths"][0]
+                principal_paths_all.append({
+                    "source": cid_r,
+                    "source_category": "control",
+                    "path": list(p0["path"]),
+                    "length": int(p0["length"]),
+                    "cumulative_sensitivity": round(float(p0.get("cumulative_sensitivity", 0.0)), 6),
+                })
+                seen_route_sources.add(cid_r)
+        else:
+            root_ancestors = [
+                nid for nid in cone_sub.nodes
+                if nid != resolved_target and cone_sub.in_degree(nid) == 0 and nid not in proven_dead_ids
+            ]
+            scored_roots: List[Tuple[float, str]] = []
+            for r_id in root_ancestors:
+                s_r = graph.nodes[r_id].characteristic_scale or max(1.0, abs(nominal_state.get(r_id, 1.0)))
+                el_r = abs(float(adjoints_fallback.get(r_id, 0.0)) * (float(s_r) / max(float(s_target), 1e-6)))
+                scored_roots.append((el_r, r_id))
+            scored_roots.sort(key=lambda t: (-t[0], t[1]))
+            for _, r_id in scored_roots[:k_clean]:
+                if r_id in seen_route_sources:
+                    continue
+                r_paths = router.find_top_k_paths(r_id, resolved_target, k=1)
+                if r_paths:
+                    p0 = r_paths[0]
+                    principal_paths_all.append({
+                        "source": r_id,
+                        "source_category": graph.nodes[r_id].category,
+                        "path": list(p0["path"]),
+                        "length": int(p0["length"]),
+                        "cumulative_sensitivity": round(float(p0.get("cumulative_sensitivity", 0.0)), 6),
+                    })
+                    seen_route_sources.add(r_id)
+
+        # 4. Determinar sello epistémico sobre el cono causal completo real (jamás inflar sello por truncamiento)
         exact_pairs = {
             (e.source, e.target) for e in graph.edges if e.type in ("exact_code", "discrete_rule")
         }
         surr_map = (graph.metadata or {}).get("blackbox_surrogates", {}) or {}
         bb_map = getattr(graph, "_blackbox_callables", {}) or {}
+        opaque_all, unv_all = self._identify_opaque_nodes(graph, dag)
         has_empirical_in_cone = any(
             e.type == "empirical_data"
             and (e.source, e.target) not in exact_pairs
             and e.target in cone_nodes
             for e in graph.edges
         ) or any(n in surr_map or n in bb_map for n in cone_nodes)
-        has_unverified_in_cone = any(
-            isinstance(graph.nodes[n].fidelity, dict) and not graph.nodes[n].fidelity.get("verified", True)
-            for n in cone_nodes
-        )
+        has_unverified_in_cone = bool(cone_nodes & unv_all)
         seal = "UNSUPPORTED" if has_unverified_in_cone else ("SAMPLED_VERIFIED" if has_empirical_in_cone else "PROVEN")
 
-        actors_summary = {
+        actors_summary_full = {
             "exogenous": [nid for nid, n in graph.nodes.items() if n.category == "exogenous"],
             "controls": [nid for nid, n in graph.nodes.items() if n.category == "control"],
             "states": [nid for nid, n in graph.nodes.items() if n.category == "state"],
             "targets": [nid for nid, n in graph.nodes.items() if n.category == "target"],
             "constraints": list(graph.constraints.keys()),
         }
+        dead_node_ids_full = [
+            d["node"] for d in dead_actors if d.get("epistemic_status", "PROVEN_DEAD") == "PROVEN_DEAD"
+        ]
+        abstained_node_ids_full = [
+            d["node"] for d in dead_actors if d.get("epistemic_status") == "ABSTAIN_OPAQUE_CONE"
+        ]
 
-        out: Dict[str, Any] = {
-            "status": "OK",
-            "seal": seal,
-            "system_id": graph.system_id,
-            "target_id": resolved_target,
-            "source_id": source_id,
-            "nominal_target_value": nominal_state.get(resolved_target),
-            "actors_summary": actors_summary,
-            "causal_ancestors": topo_ancestors,
-            "dead_nodes": dead_actors,
-            "dead_node_ids": [d["node"] for d in dead_actors],
-            "control_ranking": control_ranking,
-            "cache_hit": cache_hit,
-            "zero_hallucination_verified": True,
-        }
-
+        constraint_guard_nodes = self._compute_constraint_guard_nodes(graph, dag)
+        source_trace_full: Optional[Dict[str, Any]] = None
         if source_id is not None:
             has_path = dag.has_node(source_id) and dag.has_node(resolved_target) and nx.has_path(dag, source_id, resolved_target)
             sym_d, num_d, is_zero = self._symbolic_and_numeric_derivative(
                 dag, syms, mechanisms, nominal_state, source_id, resolved_target,
                 graph=graph, compiled_fns=compiled_fns,
             )
-            tot_d = 0.0 if (not has_path or is_zero) else (
-                float(num_d) if num_d is not None else float(adjoints_fallback.get(source_id, 0.0))
+            full_dag_src = nx.DiGraph()
+            for nid_fs in graph.nodes:
+                full_dag_src.add_node(nid_fs)
+            for e_fs in graph.edges:
+                if e_fs.source in graph.nodes and e_fs.target in graph.nodes:
+                    full_dag_src.add_edge(e_fs.source, e_fs.target)
+            full_cone_src = (
+                (nx.ancestors(full_dag_src, resolved_target) | {resolved_target})
+                if full_dag_src.has_node(resolved_target)
+                else {resolved_target}
+            )
+            bb_src_args = [
+                op_id
+                for op_id in sorted(cone_nodes & set(bb_map.keys()))
+                if dag.in_degree(op_id) == 0 and source_id in bb_map[op_id][0]
+            ]
+            has_emp_only_src = (
+                not has_path
+                and full_dag_src.has_node(source_id)
+                and full_dag_src.has_node(resolved_target)
+                and nx.has_path(full_dag_src, source_id, resolved_target)
+            )
+            full_between_src_op = (
+                (nx.descendants(full_dag_src, source_id) & full_cone_src & opaque_all)
+                if full_dag_src.has_node(source_id)
+                else set()
+            ) | set(bb_src_args)
+            src_between_op = sorted(
+                (((nx.descendants(dag, source_id) & cone_nodes) & opaque_all) if has_path else set())
+                | full_between_src_op
+            )
+            src_ep_status = dead_status_by_id.get(source_id)
+            if src_ep_status is None:
+                if (
+                    source_id == resolved_target
+                    or graph.nodes[source_id].category == "target"
+                    or source_id in constraint_guard_nodes
+                ):
+                    src_ep_status = "ACTIVE"
+                elif not has_path:
+                    if has_emp_only_src or bb_src_args:
+                        has_w_emp = (not bool(cone_nodes & unv_all)) and self._has_counterfactual_activity_witness(
+                            graph, full_dag_src, compiled_fns, nominal_state, source_id, resolved_target, None
+                        )
+                        src_ep_status = "ACTIVE" if has_w_emp else "ABSTAIN_OPAQUE_CONE"
+                    elif bool(cone_nodes & unv_all) or (bool(cone_nodes & opaque_all) and source_id in opaque_all):
+                        src_ep_status = "ABSTAIN_OPAQUE_CONE"
+                    else:
+                        src_ep_status = "PROVEN_DEAD"
+                elif src_between_op:
+                    has_unv_src = any(b in unv_all for b in src_between_op) or bool(cone_nodes & unv_all)
+                    has_pure_surr_src = any((b in surr_map and b not in bb_map) for b in src_between_op)
+                    eval_dag_src = full_dag_src if full_between_src_op else dag
+                    if has_pure_surr_src:
+                        has_w = bool(num_d is not None and math.isfinite(num_d) and abs(num_d) > 1e-12)
+                    else:
+                        has_w = (not has_unv_src) and self._has_counterfactual_activity_witness(
+                            graph, eval_dag_src, compiled_fns, nominal_state, source_id, resolved_target, num_d
+                        )
+                    src_ep_status = "ACTIVE" if has_w else "ABSTAIN_OPAQUE_CONE"
+                elif is_zero:
+                    src_ep_status = "PROVEN_DEAD"
+                else:
+                    src_ep_status = "ACTIVE"
+
+            is_proven_src_dead = src_ep_status == "PROVEN_DEAD"
+            tot_d_src = 0.0 if (not has_path or is_zero or is_proven_src_dead) else (
+                float(num_d)
+                if (num_d is not None and math.isfinite(num_d))
+                else float(adjoints_fallback.get(source_id, 0.0))
             )
             s_src = graph.nodes[source_id].characteristic_scale or max(1.0, abs(nominal_state.get(source_id, 1.0)))
-            dim_elast = tot_d * (float(s_src) / max(float(s_target), 1e-6))
-            descendants = sorted(nx.descendants(dag, source_id)) if dag.has_node(source_id) else []
-            out["source_trace"] = {
+            dim_elast_src = tot_d_src * (float(s_src) / max(float(s_target), 1e-6))
+            descendants_full = sorted(nx.descendants(dag, source_id)) if dag.has_node(source_id) else []
+            source_trace_full = {
                 "source_id": source_id,
                 "target_id": resolved_target,
                 "source_category": graph.nodes[source_id].category,
                 "has_directed_path": bool(has_path),
-                "is_causally_dead_to_target": bool(not has_path or is_zero or source_id in dead_ids),
-                "total_derivative": round(tot_d, 8),
+                "is_causally_dead_to_target": bool(is_proven_src_dead),
+                "dead_epistemic_status": src_ep_status,
+                "total_derivative": round(tot_d_src, 8),
                 "symbolic_derivative": sym_d,
-                "dimensionless_elasticity": round(dim_elast, 6),
-                "descendants": descendants,
+                "dimensionless_elasticity": round(dim_elast_src, 6),
+                "descendants": descendants_full,
                 "paths": router.find_top_k_paths(source_id, resolved_target, k=k_clean) if has_path else [],
             }
+
+        full_core: Dict[str, Any] = {
+            "actors_summary": actors_summary_full,
+            "causal_ancestors": topo_ancestors,
+            "structural_bottlenecks": all_bottlenecks,
+            "principal_paths": principal_paths_all,
+            "dead_nodes": dead_actors,
+            "dead_node_ids": dead_node_ids_full,
+            "abstained_dead_node_ids": abstained_node_ids_full,
+            "control_ranking": control_ranking,
+        }
+        if source_trace_full is not None:
+            full_core["source_trace"] = source_trace_full
+
+        full_nodes_count = len(graph.nodes)
+        full_cone_nodes_count = len(cone_nodes)
+        full_bytes = len(json.dumps(_clean_json_val(full_core), ensure_ascii=False).encode("utf-8"))
+
+        # 5. Proyección de modo (`full` vs `spine`) y horizonte `max_depth`
+        if mode == "full" and max_depth is None:
+            selected_core = full_core
+            returned_nodes_count = full_nodes_count
+            returned_cone_nodes_count = full_cone_nodes_count
+            returned_bytes = full_bytes
+            omitted_dead_count = 0
+        else:
+            if mode == "full" and max_depth is not None:
+                returned_node_set: Set[str] = {
+                    nid for nid in cone_nodes if depth_from_target.get(nid, max_depth + 1) <= max_depth
+                }
+                if source_id is not None and depth_from_target.get(source_id, max_depth + 1) <= max_depth:
+                    returned_node_set.add(source_id)
+                bottlenecks_sel = [b for b in all_bottlenecks if b["node"] in returned_node_set]
+                paths_sel: List[Dict[str, Any]] = []
+                seen_full_md_paths: Set[Tuple[str, ...]] = set()
+                for p_item in principal_paths_all:
+                    p_orig = list(p_item["path"])
+                    if len(p_orig) - 1 <= max_depth and all(u in returned_node_set for u in p_orig):
+                        p_key = tuple(p_orig)
+                        if p_key in seen_full_md_paths:
+                            continue
+                        seen_full_md_paths.add(p_key)
+                        paths_sel.append(dict(p_item))
+                    else:
+                        p_slice = p_orig[-(max_depth + 1):]
+                        if len(p_slice) >= 2 and all(u in returned_node_set for u in p_slice):
+                            p_key = tuple(p_slice)
+                            if p_key in seen_full_md_paths:
+                                continue
+                            seen_full_md_paths.add(p_key)
+                            p_copy = dict(p_item)
+                            p_copy["path"] = p_slice
+                            p_copy["length"] = len(p_slice)
+                            p_copy["source"] = p_slice[0]
+                            p_copy["source_category"] = graph.nodes[p_slice[0]].category
+                            p_copy["cumulative_sensitivity"] = round(
+                                float(router.compute_path_sensitivity(p_slice)), 6
+                            )
+                            p_copy["truncated_at_max_depth"] = True
+                            paths_sel.append(p_copy)
+                ctrl_sel = []
+                for r_c in control_ranking:
+                    if r_c["control"] not in returned_node_set:
+                        continue
+                    r_copy = dict(r_c)
+                    bounded_tp: List[Dict[str, Any]] = [
+                        tp
+                        for tp in r_c["top_paths"]
+                        if len(tp["path"]) - 1 <= max_depth
+                        and all(u in returned_node_set for u in tp["path"])
+                    ]
+                    r_copy["top_paths"] = bounded_tp
+                    ctrl_sel.append(r_copy)
+            else:
+                # mode == "spine": esqueleto causal crítico (dominadores estructurales + rutas principales)
+                cand_b = [
+                    b for b in all_bottlenecks
+                    if max_depth is None or b["depth_to_target"] <= max_depth
+                ]
+                spine_k = min(k_clean, 5)
+                n_active_anc = max(0, cone_sub.number_of_nodes() - 1)
+                if n_active_anc <= 12:
+                    raw_spine_b = cand_b[:spine_k]
+                else:
+                    min_dom_thresh = max(2, math.ceil(0.10 * n_active_anc))
+                    major_b = [b for b in cand_b if b["dominated_cone_size"] >= min_dom_thresh]
+                    if major_b:
+                        max_spine_b = max(spine_k, 10)
+                        relay_count = sum(
+                            1
+                            for b in major_b
+                            if b["in_degree"] == 1
+                            and b["out_degree"] == 1
+                            and b.get("direct_dominated_count", len(b["direct_dominated_actors"])) == 1
+                            and b["depth_to_target"] > 1
+                        )
+                        if len(major_b) <= max_spine_b and not (len(cone_nodes) > 20 and relay_count > 2):
+                            raw_spine_b = major_b[:max_spine_b]
+                        else:
+                            # Priorizar cuellos de botella de convergencia real (in_degree >= 2 o >= 2 hijos dominados)
+                            # más la compuerta inmediata al target (depth == 1), impidiendo que cadenas de relés 1-a-1
+                            # monopolicen `spine` o bloqueen la condensación de rutas.
+                            conv_b = [
+                                b for b in major_b
+                                if b["in_degree"] >= 2
+                                or b.get("direct_dominated_count", len(b["direct_dominated_actors"])) >= 2
+                                or b["depth_to_target"] == 1
+                            ]
+                            raw_spine_b = conv_b[:max_spine_b] if conv_b else major_b[:min(spine_k, len(major_b))]
+                    else:
+                        raw_spine_b = [b for b in cand_b[:min(3, spine_k)] if b["dominated_cone_size"] >= 2] or cand_b[:min(2, spine_k)]
+
+                bottlenecks_sel = []
+                spine_b_ids: Set[str] = set()
+                for b_orig in raw_spine_b:
+                    b_compact = dict(b_orig)
+                    b_compact["direct_dominated_actors"] = list(b_orig["direct_dominated_actors"][:10])
+                    b_compact["dominated_actors"] = list(b_orig["dominated_actors"][:10])
+                    bottlenecks_sel.append(b_compact)
+                    spine_b_ids.add(b_orig["node"])
+
+                route_budget = min(k_clean, 3)
+                paths_sel = []
+                seen_spine_paths: Set[Tuple[str, ...]] = set()
+                for p_item in principal_paths_all:
+                    if len(paths_sel) >= route_budget:
+                        break
+                    p_orig = list(p_item["path"])
+                    if max_depth is not None and len(p_orig) - 1 > max_depth:
+                        p_nodes = p_orig[-(max_depth + 1):]
+                        truncated_md = True
+                        cum_sens = round(float(router.compute_path_sensitivity(p_nodes)), 6)
+                    else:
+                        p_nodes = p_orig
+                        truncated_md = False
+                        cum_sens = p_item["cumulative_sensitivity"]
+                    condensed = False
+                    if len(cone_nodes) > 20 and len(p_nodes) > 10:
+                        kept_p: List[str] = []
+                        for idx_u, u_id in enumerate(p_nodes):
+                            is_endpoint = idx_u == 0 or idx_u == len(p_nodes) - 1
+                            is_hub = (
+                                (not cone_sub.has_node(u_id))
+                                or cone_sub.in_degree(u_id) != 1
+                                or cone_sub.out_degree(u_id) != 1
+                            )
+                            if is_endpoint or is_hub or u_id in spine_b_ids or depth_from_target.get(u_id, 0) <= 1:
+                                kept_p.append(u_id)
+                        if len(kept_p) < len(p_nodes):
+                            p_nodes = kept_p
+                            condensed = True
+                    if len(p_nodes) >= 2:
+                        p_key = tuple(p_nodes)
+                        if p_key in seen_spine_paths:
+                            continue
+                        seen_spine_paths.add(p_key)
+                        p_copy = {
+                            "source": p_nodes[0],
+                            "source_category": graph.nodes[p_nodes[0]].category,
+                            "path": p_nodes,
+                            "length": len(p_nodes),
+                            "cumulative_sensitivity": cum_sens,
+                        }
+                        if truncated_md:
+                            p_copy["truncated_at_max_depth"] = True
+                        if condensed:
+                            p_copy["condensed_relays"] = True
+                        paths_sel.append(p_copy)
+
+                returned_node_set = (
+                    {resolved_target}
+                    | spine_b_ids
+                    | {u for p_s in paths_sel for u in p_s["path"]}
+                )
+                if source_id is not None and (
+                    max_depth is None or depth_from_target.get(source_id, max_depth + 1) <= max_depth
+                ):
+                    returned_node_set.add(source_id)
+
+                ctrl_sel = []
+                for r_c in control_ranking:
+                    if r_c["control"] not in returned_node_set:
+                        continue
+                    r_compact = dict(r_c)
+                    chosen_tp: Optional[Dict[str, Any]] = None
+                    for cand_tp in r_c["top_paths"]:
+                        if max_depth is None or len(cand_tp["path"]) - 1 <= max_depth:
+                            chosen_tp = cand_tp
+                            break
+                    if chosen_tp is not None:
+                        tp_orig = list(chosen_tp["path"])
+                        tp_nodes = [u for u in tp_orig if u in returned_node_set]
+                        if (
+                            len(tp_nodes) >= 2
+                            and tp_nodes[0] == r_c["control"]
+                            and tp_nodes[-1] == resolved_target
+                        ):
+                            tp_entry: Dict[str, Any] = {
+                                "path": tp_nodes,
+                                "length": len(tp_nodes),
+                                "cumulative_sensitivity": round(
+                                    float(chosen_tp.get("cumulative_sensitivity", 0.0)), 6
+                                ),
+                            }
+                            if len(tp_nodes) < len(tp_orig):
+                                tp_entry["condensed_relays"] = True
+                            r_compact["top_paths"] = [tp_entry]
+                        else:
+                            r_compact["top_paths"] = []
+                    else:
+                        r_compact["top_paths"] = []
+                    ctrl_sel.append(r_compact)
+                    if len(ctrl_sel) >= route_budget:
+                        break
+
+            relevant_constrs = [
+                cid for cid, c_obj in graph.constraints.items()
+                if set(_extract_identifiers(c_obj.expression)) & returned_node_set
+            ]
+            actors_summary_sel = {
+                "exogenous": [nid for nid in actors_summary_full["exogenous"] if nid in returned_node_set],
+                "controls": [nid for nid in actors_summary_full["controls"] if nid in returned_node_set],
+                "states": [nid for nid in actors_summary_full["states"] if nid in returned_node_set],
+                "targets": [nid for nid in actors_summary_full["targets"] if nid in returned_node_set],
+                "constraints": relevant_constrs,
+            }
+            ancestors_sel = [nid for nid in topo_ancestors if nid in returned_node_set]
+            dead_nodes_sel = [d for d in dead_actors if d["node"] in returned_node_set]
+            dead_node_ids_sel = [
+                d["node"] for d in dead_nodes_sel if d.get("epistemic_status", "PROVEN_DEAD") == "PROVEN_DEAD"
+            ]
+            abstained_ids_sel = [
+                d["node"] for d in dead_nodes_sel if d.get("epistemic_status") == "ABSTAIN_OPAQUE_CONE"
+            ]
+
+            selected_core = {
+                "actors_summary": actors_summary_sel,
+                "causal_ancestors": ancestors_sel,
+                "structural_bottlenecks": bottlenecks_sel,
+                "principal_paths": paths_sel,
+                "dead_nodes": dead_nodes_sel,
+                "dead_node_ids": dead_node_ids_sel,
+                "abstained_dead_node_ids": abstained_ids_sel,
+                "control_ranking": ctrl_sel,
+            }
+            if source_trace_full is not None:
+                st_sel = dict(source_trace_full)
+                st_sel["descendants"] = [d for d in source_trace_full["descendants"] if d in returned_node_set]
+                if mode == "spine":
+                    if source_trace_full["paths"]:
+                        chosen_sp: Optional[Dict[str, Any]] = None
+                        for cand_sp in source_trace_full["paths"]:
+                            if max_depth is None or len(cand_sp["path"]) - 1 <= max_depth:
+                                chosen_sp = cand_sp
+                                break
+                        if chosen_sp is not None:
+                            sp_orig = list(chosen_sp["path"])
+                            sp_bound = sp_orig
+                            sp_trunc = False
+                            sp_cum = round(float(chosen_sp.get("cumulative_sensitivity", 0.0)), 6)
+                        else:
+                            sp0 = source_trace_full["paths"][0]
+                            sp_orig = list(sp0["path"])
+                            sp_bound = sp_orig[-(max_depth + 1):] if max_depth is not None else sp_orig
+                            sp_trunc = len(sp_bound) < len(sp_orig)
+                            sp_cum = round(float(router.compute_path_sensitivity(sp_bound)), 6)
+                        # Mantener sufijo contiguo desde el primer nodo presente en `returned_node_set`
+                        first_in_idx = next(
+                            (idx_s for idx_s, u_s in enumerate(sp_bound) if u_s in returned_node_set),
+                            len(sp_bound),
+                        )
+                        sp_tail = sp_bound[first_in_idx:]
+                        if first_in_idx > 0:
+                            sp_trunc = True
+                            sp_cum = round(float(router.compute_path_sensitivity(sp_tail)), 6)
+                        sp_nodes = [u for u in sp_tail if u in returned_node_set]
+                        if len(sp_nodes) >= 2 and sp_nodes[-1] == resolved_target:
+                            sp_entry: Dict[str, Any] = {
+                                "path": sp_nodes,
+                                "length": len(sp_nodes),
+                                "cumulative_sensitivity": sp_cum,
+                            }
+                            if sp_trunc:
+                                sp_entry["truncated_at_max_depth"] = True
+                            if len(sp_nodes) < len(sp_tail):
+                                sp_entry["condensed_relays"] = True
+                            st_sel["paths"] = [sp_entry]
+                        else:
+                            st_sel["paths"] = []
+                elif max_depth is not None:
+                    sliced_sp: List[Dict[str, Any]] = []
+                    seen_src_sp: Set[Tuple[str, ...]] = set()
+                    for sp_item in source_trace_full["paths"]:
+                        sp_orig = list(sp_item["path"])
+                        if len(sp_orig) - 1 <= max_depth and all(u in returned_node_set for u in sp_orig):
+                            sp_key = tuple(sp_orig)
+                            if sp_key in seen_src_sp:
+                                continue
+                            seen_src_sp.add(sp_key)
+                            sliced_sp.append(dict(sp_item))
+                        else:
+                            sp_nodes = sp_orig[-(max_depth + 1):]
+                            if len(sp_nodes) >= 2 and all(u in returned_node_set for u in sp_nodes):
+                                sp_key = tuple(sp_nodes)
+                                if sp_key in seen_src_sp:
+                                    continue
+                                seen_src_sp.add(sp_key)
+                                sp_copy = dict(sp_item)
+                                sp_copy["path"] = sp_nodes
+                                sp_copy["length"] = len(sp_nodes)
+                                sp_sens = round(float(router.compute_path_sensitivity(sp_nodes)), 6)
+                                sp_copy["cumulative_sensitivity"] = sp_sens
+                                if "abs_product" in sp_copy:
+                                    sp_copy["abs_product"] = abs(sp_sens)
+                                if "edges" in sp_copy and isinstance(sp_copy["edges"], list):
+                                    sp_copy["edges"] = list(sp_copy["edges"][-(len(sp_nodes) - 1):])
+                                sp_copy["truncated_at_max_depth"] = True
+                                sliced_sp.append(sp_copy)
+                    st_sel["paths"] = sliced_sp
+                if max_depth is not None:
+                    src_dist = depth_from_target.get(source_id)  # type: ignore[arg-type]
+                    st_sel["distance_to_target"] = src_dist
+                    st_sel["exceeds_max_depth"] = src_dist is None or src_dist > max_depth
+                selected_core["source_trace"] = st_sel
+
+            returned_nodes_count = len(returned_node_set)
+            returned_cone_nodes_count = len(returned_node_set & cone_nodes)
+            returned_bytes = len(json.dumps(_clean_json_val(selected_core), ensure_ascii=False).encode("utf-8"))
+            omitted_dead_count = len(dead_actors) - len(dead_nodes_sel)
+
+        node_red_ratio = max(0.0, (full_nodes_count - returned_nodes_count) / max(1, full_nodes_count))
+        payload_red_ratio = max(0.0, (full_bytes - returned_bytes) / max(1, full_bytes))
+        comp_factor_x = full_bytes / max(1, returned_bytes) if returned_bytes <= full_bytes else 1.0
+
+        compression_telemetry = {
+            "mode": mode,
+            "max_depth": max_depth,
+            "full_nodes_count": full_nodes_count,
+            "full_cone_nodes_count": full_cone_nodes_count,
+            "returned_nodes_count": returned_nodes_count,
+            "returned_cone_nodes_count": returned_cone_nodes_count,
+            "total_dead_nodes_count": len(dead_node_ids_full),
+            "total_abstained_dead_nodes_count": len(abstained_node_ids_full),
+            "omitted_dead_nodes_count": omitted_dead_count,
+            "node_reduction_ratio": round(node_red_ratio, 4),
+            "full_payload_est_bytes": full_bytes,
+            "returned_payload_est_bytes": returned_bytes,
+            "full_payload_est_tokens": max(1, full_bytes // 4),
+            "returned_payload_est_tokens": max(1, returned_bytes // 4),
+            "payload_reduction_ratio": round(payload_red_ratio, 4),
+            "payload_reduction_pct": round(payload_red_ratio * 100.0, 2),
+            "compression_factor_x": round(comp_factor_x, 2),
+        }
+
+        out: Dict[str, Any] = {
+            "status": "OK",
+            "seal": seal,
+            "mode": mode,
+            "max_depth": max_depth,
+            "system_id": graph.system_id,
+            "target_id": resolved_target,
+            "source_id": source_id,
+            "nominal_target_value": nominal_state.get(resolved_target),
+            "actors_summary": selected_core["actors_summary"],
+            "causal_ancestors": selected_core["causal_ancestors"],
+            "structural_bottlenecks": selected_core["structural_bottlenecks"],
+            "principal_paths": selected_core["principal_paths"],
+            "dead_nodes": selected_core["dead_nodes"],
+            "dead_node_ids": selected_core["dead_node_ids"],
+            "abstained_dead_node_ids": selected_core["abstained_dead_node_ids"],
+            "control_ranking": selected_core["control_ranking"],
+            "compression_telemetry": compression_telemetry,
+            "cache_hit": cache_hit,
+            "zero_hallucination_verified": True,
+        }
+        if "source_trace" in selected_core:
+            out["source_trace"] = selected_core["source_trace"]
 
         return _clean_json_val(out)
 
@@ -1400,7 +2733,19 @@ class ActorDBOracle:
                     })
                 clean_context[k] = fv
 
-        dag, syms, mechanisms, compiled_fns = self._compile_graph_mechanisms(graph)
+        try:
+            dag, syms, mechanisms, compiled_fns = self._compile_graph_mechanisms(graph)
+        except UnboundSymbolicConstantError as exc:
+            return _clean_json_val({
+                "status": "ERROR",
+                "error_code": exc.error_code,
+                "seal": "UNSUPPORTED",
+                "system_id": graph.system_id,
+                "node_id": exc.node_id,
+                "unbound_symbols": exc.unbound_symbols,
+                "message": str(exc),
+                "zero_hallucination_verified": True,
+            })
 
         # Construir el grafo mutilado M_{bar{I}} cortando aristas entrantes a cualquier nodo intervenido
         mutilated_dag = nx.DiGraph()
@@ -1462,6 +2807,17 @@ class ActorDBOracle:
             )
             if any(not math.isfinite(v) for v in intervened_state.values()):
                 raise ValueError("Non-finite state value encountered during intervention propagation.")
+        except UnboundSymbolicConstantError as exc:
+            return _clean_json_val({
+                "status": "ERROR",
+                "error_code": exc.error_code,
+                "seal": "UNSUPPORTED",
+                "system_id": graph.system_id,
+                "node_id": exc.node_id,
+                "unbound_symbols": exc.unbound_symbols,
+                "message": str(exc),
+                "zero_hallucination_verified": True,
+            })
         except (ZeroDivisionError, OverflowError, ValueError) as exc:
             return _clean_json_val({
                 "status": "ERROR",
@@ -1513,15 +2869,52 @@ class ActorDBOracle:
         affected_nodes = [nid for nid, d in node_deltas.items() if abs(d) > 1e-9]
         unaffected_nodes = [nid for nid, d in node_deltas.items() if abs(d) <= 1e-9]
 
-        # Identificar si se intervino sobre actores sin camino hacia el objetivo (resistencia a premisas falsas)
+        # Identificar si se intervino sobre actores demostrados desconectados/muertos (`PROVEN_DEAD` únicamente)
         intervened_dead: List[str] = []
         if nx.is_directed_acyclic_graph(dag):
             dead_info = self._detect_dead_actors(
                 graph, dag, syms, mechanisms, baseline_state, resolved_target, compiled_fns=compiled_fns
             )
-            dead_set = {d["node"] for d in dead_info}
+            proven_dead_set = {
+                d["node"] for d in dead_info if d.get("epistemic_status", "PROVEN_DEAD") == "PROVEN_DEAD"
+            }
+            abstained_set = {
+                d["node"] for d in dead_info if d.get("epistemic_status") == "ABSTAIN_OPAQUE_CONE"
+            }
+            opaque_do, unv_do = self._identify_opaque_nodes(graph, dag)
+            cone_do = (
+                (nx.ancestors(dag, resolved_target) | {resolved_target})
+                if dag.has_node(resolved_target)
+                else {resolved_target}
+            )
+            full_dag_do = nx.DiGraph()
+            for nid_fd in graph.nodes:
+                full_dag_do.add_node(nid_fd)
+            for e_fd in graph.edges:
+                if e_fd.source in graph.nodes and e_fd.target in graph.nodes:
+                    full_dag_do.add_edge(e_fd.source, e_fd.target)
+            bb_do = getattr(graph, "_blackbox_callables", {}) or {}
+            implicit_bb_args_do = {
+                arg_n
+                for op_id in (cone_do & set(bb_do.keys()))
+                if dag.in_degree(op_id) == 0
+                for arg_n in bb_do[op_id][0]
+            }
+            single_moved_target = (
+                len(clean_interventions) == 1
+                and abs(intervened_state[resolved_target] - baseline_state[resolved_target]) > 1e-9
+            )
             for k in clean_interventions:
-                if k in dead_set or (k != resolved_target and not nx.has_path(dag, k, resolved_target)):
+                if single_moved_target:
+                    continue
+                if k in proven_dead_set or (
+                    k != resolved_target
+                    and k not in abstained_set
+                    and k not in implicit_bb_args_do
+                    and not (cone_do & unv_do)
+                    and not (bool(cone_do & opaque_do) and k in opaque_do)
+                    and not nx.has_path(full_dag_do, k, resolved_target)
+                ):
                     intervened_dead.append(k)
 
         base_y = baseline_state[resolved_target]
@@ -2035,7 +3428,19 @@ class ActorDBOracle:
                         "zero_hallucination_verified": True,
                     })
 
-        dag, syms, _, compiled_fns = self._compile_graph_mechanisms(graph)
+        try:
+            dag, syms, _, compiled_fns = self._compile_graph_mechanisms(graph)
+        except UnboundSymbolicConstantError as exc:
+            return _clean_json_val({
+                "status": "ERROR",
+                "error_code": exc.error_code,
+                "seal": "UNSUPPORTED",
+                "system_id": graph.system_id,
+                "node_id": exc.node_id,
+                "unbound_symbols": exc.unbound_symbols,
+                "message": str(exc),
+                "zero_hallucination_verified": True,
+            })
         if not nx.is_directed_acyclic_graph(dag):
             cycles = [list(c) for c in nx.simple_cycles(dag)]
             return _clean_json_val({

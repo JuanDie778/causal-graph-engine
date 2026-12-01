@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from cge.diff import (
     load_causal_graph,
 )
 from cge.diff.__main__ import main as diff_cli_main
+from cge.diff.engine import _directories_byte_identical, _resolve_identical_dir_mode
 from cge.ingest import compile_source_to_ir
 from cge.schema import CausalGraph, Constraint, Edge, Node, SourceReference
 
@@ -796,6 +798,198 @@ class TestGitIntegrationAndCLI:
 
         rc_err = diff_cli_main(["--git-repo", str(non_git)])
         assert rc_err == 2
+
+    def test_byte_identical_directory_fast_path_exact_parity(self, tmp_path: Path):
+        # 1. Legacy ASTIngestPipeline directories with distinct basenames
+        dir_a = tmp_path / "pkg_a"
+        dir_b = tmp_path / "pkg_b"
+        dir_a.mkdir()
+        dir_b.mkdir()
+        code = _make_clean_pricing_code()
+        (dir_a / "model.py").write_text(code, encoding="utf-8")
+        (dir_b / "model.py").write_text(code, encoding="utf-8")
+        (dir_a / "__pycache__").mkdir()
+        (dir_a / "__pycache__" / "model.cpython-312.pyc").write_bytes(b"\x00\x01")
+
+        assert _directories_byte_identical(dir_a, dir_b) is True
+        assert _resolve_identical_dir_mode(dir_a, dir_b) == (True, False)
+        rep_fast = diff_sources(dir_a, dir_b)
+        rep_full = diff_graphs(load_causal_graph(dir_a), load_causal_graph(dir_b))
+        assert rep_fast.to_dict() == rep_full.to_dict()
+
+        # 2. Same-basename byte-identical directories (single-ingest fast path)
+        same_a = tmp_path / "rev_a" / "zero_cfg_pkg"
+        same_b = tmp_path / "rev_b" / "zero_cfg_pkg"
+        same_a.mkdir(parents=True)
+        same_b.mkdir(parents=True)
+        rates_src = (
+            "BASE_FEE = 0.05\n"
+            "def fee(amount: float = 100.0) -> float:\n"
+            "    return amount * BASE_FEE\n"
+        )
+        billing_single_src = (
+            "from .rates import fee\n"
+            "def net_payout(amount: float = 100.0) -> float:\n"
+            "    return amount - fee(amount)\n"
+        )
+        for d in (same_a, same_b):
+            (d / "rates.py").write_text(rates_src, encoding="utf-8")
+            (d / "billing.py").write_text(billing_single_src, encoding="utf-8")
+
+        assert _resolve_identical_dir_mode(same_a, same_b) == (True, True)
+        rep_same_fast = diff_sources(same_a, same_b)
+        rep_same_full = diff_graphs(load_causal_graph(same_a), load_causal_graph(same_b))
+        assert rep_same_fast.base_system_id == "pkg_zero_cfg_pkg"
+        assert rep_same_fast.head_system_id == "pkg_zero_cfg_pkg"
+        assert rep_same_fast.to_dict() == rep_same_full.to_dict()
+
+        # 3. Distinct-basename Zero-Config package without actordb.yaml (e.g. Git temp export vs package dir):
+        #    must preserve exact base_system_id != head_system_id parity (single-submodel and multi-submodel)
+        git_tmp = tmp_path / "git_tmp_export"
+        zero_pkg = tmp_path / "zero_cfg_pkg"
+        git_tmp.mkdir()
+        zero_pkg.mkdir()
+        for d in (git_tmp, zero_pkg):
+            (d / "rates.py").write_text(rates_src, encoding="utf-8")
+            (d / "billing.py").write_text(billing_single_src, encoding="utf-8")
+
+        assert _resolve_identical_dir_mode(git_tmp, zero_pkg) == (True, False)
+        rep_zc_fast = diff_sources(git_tmp, zero_pkg)
+        rep_zc_full = diff_graphs(load_causal_graph(git_tmp), load_causal_graph(zero_pkg))
+        assert rep_zc_fast.base_system_id == "pkg_git_tmp_export"
+        assert rep_zc_fast.head_system_id == "pkg_zero_cfg_pkg"
+        assert rep_zc_fast.to_dict() == rep_zc_full.to_dict()
+
+        billing_multi_src = (
+            billing_single_src
+            + "\ndef gross_with_bonus(amount: float = 100.0) -> float:\n"
+            + "    return amount + 0.5 * fee(amount)\n"
+        )
+        for d in (git_tmp, zero_pkg):
+            (d / "billing.py").write_text(billing_multi_src, encoding="utf-8")
+
+        rep_zcm_fast = diff_sources(git_tmp, zero_pkg)
+        rep_zcm_full = diff_graphs(load_causal_graph(git_tmp), load_causal_graph(zero_pkg))
+        assert rep_zcm_fast.base_system_id.startswith("pkg_git_tmp_export_")
+        assert rep_zcm_fast.head_system_id.startswith("pkg_zero_cfg_pkg_")
+        assert rep_zcm_fast.to_dict() == rep_zcm_full.to_dict()
+
+        # 4. Root __init__.py self-import tied to package folder name must preserve exact semantic diff parity
+        self_imp_ok = tmp_path / "named_pkg"
+        self_imp_bad = tmp_path / "renamed_tmp"
+        self_imp_ok.mkdir()
+        self_imp_bad.mkdir()
+        for d in (self_imp_ok, self_imp_bad):
+            (d / "__init__.py").write_text("PKG_TAX = 0.12\n", encoding="utf-8")
+            (d / "other.py").write_text("PKG_TAX = 0.99\n", encoding="utf-8")
+            (d / "calc.py").write_text(
+                "from named_pkg import PKG_TAX\n"
+                "def taxed(x: float = 10.0) -> float:\n"
+                "    return 2.0 * x * (1.0 + PKG_TAX)\n",
+                encoding="utf-8",
+            )
+        assert _directories_byte_identical(self_imp_ok, self_imp_bad) is True
+        rep_si_fast = diff_sources(self_imp_ok, self_imp_bad)
+        rep_si_full = diff_graphs(load_causal_graph(self_imp_ok), load_causal_graph(self_imp_bad))
+        assert rep_si_fast.is_semantically_equivalent is False
+        assert rep_si_fast.to_dict() == rep_si_full.to_dict()
+
+        # 5. Subdirectory topology changes (e.g. empty 'cge/' dir altering adapter routing) must not collide
+        sub_route_a = tmp_path / "rev_sub_a" / "my_pkg"
+        sub_route_b = tmp_path / "rev_sub_b" / "my_pkg"
+        sub_route_a.mkdir(parents=True)
+        sub_route_b.mkdir(parents=True)
+        for d in (sub_route_a, sub_route_b):
+            (d / "rates.py").write_text(rates_src, encoding="utf-8")
+            (d / "billing.py").write_text(billing_single_src, encoding="utf-8")
+        (sub_route_a / "cge").mkdir()
+        assert _directories_byte_identical(sub_route_a, sub_route_b) is False
+        assert _resolve_identical_dir_mode(sub_route_a, sub_route_b) == (False, False)
+        rep_sub_fast = diff_sources(sub_route_a, sub_route_b)
+        rep_sub_full = diff_graphs(load_causal_graph(sub_route_a), load_causal_graph(sub_route_b))
+        assert rep_sub_fast.base_system_id == "cge_ingested_system"
+        assert rep_sub_fast.head_system_id == "pkg_my_pkg"
+        assert rep_sub_fast.to_dict() == rep_sub_full.to_dict()
+
+        # 6. Raw path aliases ('.', case-variant paths on NTFS/APFS, symlinks) on legacy ASTIngestPipeline with T3 docs
+        doc_dir = tmp_path / "pkg_doc"
+        doc_dir.mkdir()
+        (doc_dir / "model.py").write_text(
+            "PRICE_BOUNDS = (1.0, 100.0)\n"
+            "def calc_fee(price: float = 10.0) -> float:\n"
+            "    return 0.20 * price\n",
+            encoding="utf-8",
+        )
+        (doc_dir / "README.md").write_text("Policy fee is 15% of price.\n", encoding="utf-8")
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(doc_dir)
+            assert _resolve_identical_dir_mode(".", str(doc_dir)) == (True, False)
+            rep_dot_fast = diff_sources(".", str(doc_dir))
+            rep_dot_full = diff_graphs(load_causal_graph("."), load_causal_graph(str(doc_dir)))
+            assert rep_dot_fast.to_dict() == rep_dot_full.to_dict()
+        finally:
+            os.chdir(old_cwd)
+
+        upper_doc_ref = str(tmp_path / "PKG_DOC")
+        if os.path.isdir(upper_doc_ref) and Path(upper_doc_ref).resolve() == doc_dir.resolve():
+            assert _resolve_identical_dir_mode(str(doc_dir), upper_doc_ref) == (True, False)
+            rep_case_fast = diff_sources(str(doc_dir), upper_doc_ref)
+            rep_case_full = diff_graphs(load_causal_graph(str(doc_dir)), load_causal_graph(upper_doc_ref))
+            assert rep_case_fast.to_dict() == rep_case_full.to_dict()
+
+        link_alias = tmp_path / "pkg_doc_link"
+        has_link = False
+        try:
+            os.symlink(doc_dir, link_alias, target_is_directory=True)
+            has_link = True
+        except (OSError, NotImplementedError):
+            if os.name == "nt":
+                jr = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(link_alias), str(doc_dir)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                has_link = jr.returncode == 0
+        if has_link:
+            assert _resolve_identical_dir_mode(link_alias, doc_dir) == (True, False)
+            rep_lnk_fast = diff_sources(link_alias, doc_dir)
+            rep_lnk_full = diff_graphs(load_causal_graph(link_alias), load_causal_graph(doc_dir))
+            assert rep_lnk_fast.to_dict() == rep_lnk_full.to_dict()
+
+            # Nested symlink/junction inside a directory must bail out of _directories_byte_identical
+            nested_parent = tmp_path / "nested_with_link"
+            nested_plain = tmp_path / "nested_without_link"
+            nested_parent.mkdir()
+            nested_plain.mkdir()
+            for d in (nested_parent, nested_plain):
+                (d / "rates.py").write_text(rates_src, encoding="utf-8")
+                (d / "billing.py").write_text(billing_single_src, encoding="utf-8")
+            nested_sub = nested_parent / "linked_sub"
+            nested_ok = False
+            try:
+                os.symlink(doc_dir, nested_sub, target_is_directory=True)
+                nested_ok = True
+            except (OSError, NotImplementedError):
+                if os.name == "nt":
+                    jr2 = subprocess.run(
+                        ["cmd", "/c", "mklink", "/J", str(nested_sub), str(doc_dir)],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    nested_ok = jr2.returncode == 0
+            if nested_ok:
+                assert _directories_byte_identical(nested_parent, nested_plain) is False
+                assert _directories_byte_identical(nested_parent, nested_parent) is False
+
+        # 7. Any 1-byte difference or extra file must bypass the byte-identical fast path
+        (dir_b / "model.py").write_text(code + "\n# 1-byte comment\n", encoding="utf-8")
+        assert _directories_byte_identical(dir_a, dir_b) is False
+        rep_comment = diff_sources(dir_a, dir_b)
+        assert rep_comment.verdict == "PASS"
+        assert rep_comment.is_semantically_equivalent is True
 
     @pytest.mark.slow
     def test_empty_causal_graphs_and_real_repo_git_diff(self):

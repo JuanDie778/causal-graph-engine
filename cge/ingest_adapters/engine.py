@@ -137,7 +137,27 @@ class RepositoryCausalEngine:
             return True
         if dir_p == self.workspace_root or (dir_p / "cge").is_dir() or dir_p.name == "golden_case":
             return False
-        if any(dir_p.rglob("*.csv")):
+        has_pkg_structure = (
+            (dir_p / "pyproject.toml").is_file()
+            or (dir_p / "setup.py").is_file()
+            or (dir_p / "setup.cfg").is_file()
+            or (dir_p / "__init__.py").is_file()
+            or any(
+                sub.is_dir()
+                and not sub.name.startswith((".", "_"))
+                and sub.name not in ("tests", "test")
+                and (sub / "__init__.py").is_file()
+                for sub in dir_p.iterdir()
+            )
+            or (
+                (dir_p / "src").is_dir()
+                and any(
+                    sub.is_dir() and not sub.name.startswith((".", "_")) and (sub / "__init__.py").is_file()
+                    for sub in (dir_p / "src").iterdir()
+                )
+            )
+        )
+        if not has_pkg_structure and any(dir_p.rglob("*.csv")):
             return False
 
         domain_py = [
@@ -304,18 +324,27 @@ class RepositoryCausalEngine:
                     }
 
             # Si el módulo pertenece a un paquete con sidecar `actordb.yaml` (en su carpeta o padre directo)
-            for cand_pkg in (file_p.parent, file_p.parent.parent):
+            # o se especificó explícitamente `:fn_name` sobre un submódulo de paquete Python
+            cand_pkg = file_p.parent
+            matched_pkg: Optional[Path] = None
+            for _ in range(4):
                 if cand_pkg == self.workspace_root or not cand_pkg.exists():
                     break
                 if has_generic_scheme or ActorDBSidecarSpec.find_sidecar_file(cand_pkg) is not None:
-                    return {
-                        "repo_id": GENERIC_PACKAGE_REPO_ID,
-                        "repo_dir": cand_pkg,
-                        "explicit_submodel": explicit_submodel,
-                        "file_hint": file_p.name,
-                        "is_generic_package": True,
-                        "fs_signature": _compute_repo_fs_signature(cand_pkg),
-                    }
+                    matched_pkg = cand_pkg
+                    break
+                if explicit_submodel is not None and self._is_generic_python_package_dir(cand_pkg):
+                    matched_pkg = cand_pkg
+                cand_pkg = cand_pkg.parent
+            if matched_pkg is not None:
+                return {
+                    "repo_id": GENERIC_PACKAGE_REPO_ID,
+                    "repo_dir": matched_pkg,
+                    "explicit_submodel": explicit_submodel,
+                    "file_hint": file_p.relative_to(matched_pkg).as_posix(),
+                    "is_generic_package": True,
+                    "fs_signature": _compute_repo_fs_signature(matched_pkg),
+                }
 
             if has_adapter_scheme:
                 return {

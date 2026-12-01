@@ -1503,3 +1503,12 @@ class TestAdversarialEdgeCases:
         r_nl = cge_prove(invariant_expr="y >= 0.0", graph_data=g_nl.to_dict())
         assert r_nl["status"] == "UNSUPPORTED"
         assert r_nl["error_code"] == "DOMAIN_SINGULARITY"
+
+    def test_lazy_mcp_module_exports_and_shared_oracle(self):
+        import cge.mcp as mcp_pkg
+
+        assert "mcp" in dir(mcp_pkg)
+        assert "create_mcp_server" in dir(mcp_pkg)
+        assert mcp_pkg.mcp.oracle is mcp_pkg.default_oracle
+        with pytest.raises(AttributeError):
+            _ = mcp_pkg.nonexistent_symbol_xyz
