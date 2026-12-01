@@ -50,7 +50,7 @@ def test_all_adapter_submodels_across_four_mcp_tools():
         async with create_connected_server_and_client_session(server) as session:
             tools_res = await session.list_tools()
             tool_names = {t.name for t in tools_res.tools}
-            assert tool_names == {"cge_trace", "cge_do", "cge_solve", "cge_prove"}
+            assert tool_names == {"cge_trace", "cge_do", "cge_solve", "cge_prove", "cge_audit_regimes"}
 
             for repo_id in eng.ADAPTER_REGISTRY:
                 adapter = eng.get_adapter(repo_id)

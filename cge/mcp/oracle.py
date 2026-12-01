@@ -41,6 +41,7 @@ from .prover import (
     evaluate_constraint_at_state,
     prove_on_graph,
 )
+from .regime_auditor import audit_regimes_on_graph
 
 _PROPOSITIONAL_CONSTR_RE = re.compile(
     r"(=>|->|<=>|<->|&&|\|\||!=|!(?!=)|\b(?:and|or|not|And|Or|Not|Implies)\b|(?<![<=>!])<(?![=>-])|(?<![<=>-])>(?!=))"
@@ -3804,5 +3805,87 @@ class ActorDBOracle:
             n_samples=max(16, min(int(n_samples), 2048)),
         )
         res["system_id"] = graph.system_id
+        res["cache_hit"] = cache_hit
+        return _clean_json_val(res)
+
+    # ------------------------------------------------------------------
+    # 5. Primitiva `AUDIT_REGIMES` (`cge_audit_regimes`)
+    # ------------------------------------------------------------------
+
+    def audit_regimes(
+        self,
+        target_id: Optional[str] = None,
+        focus_variables: Optional[List[str]] = None,
+        domain_bounds: Optional[Dict[str, List[float]]] = None,
+        expected_monotonicity: Optional[Dict[str, str]] = None,
+        income_variable: Optional[str] = None,
+        max_effective_marginal_rate: float = 1.0,
+        cliff_abs_tol: float = 1e-4,
+        cliff_rel_tol: float = 1e-4,
+        synthesize_repair: bool = False,
+        repair_controls: Optional[List[str]] = None,
+        repair_bounds: Optional[Dict[str, List[float]]] = None,
+        repair_sweep_var: Optional[str] = None,
+        repair_min_slope: float = 0.0,
+        source_path: Optional[str] = None,
+        graph_data: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Audita formalmente superficies de transición a trozos, cliffs discontinuos, trampas EMTR > 100% y ramas muertas."""
+        hints_a: List[str] = []
+        if isinstance(focus_variables, (list, tuple)):
+            hints_a.extend(str(v) for v in focus_variables)
+        if isinstance(domain_bounds, dict):
+            hints_a.extend(str(k) for k in domain_bounds)
+        if isinstance(expected_monotonicity, dict):
+            hints_a.extend(str(k) for k in expected_monotonicity)
+        if income_variable:
+            hints_a.append(str(income_variable))
+        if isinstance(repair_controls, (list, tuple)):
+            hints_a.extend(str(c) for c in repair_controls)
+
+        graph, cache_hit, err = self.resolve_graph(
+            source_path=source_path,
+            graph_data=graph_data,
+            target_hint=target_id,
+            actor_hints=hints_a or None,
+        )
+        if err is not None or graph is None:
+            return _clean_json_val(err)
+
+        def _audit_submodel_matches(g_cand: CausalGraph) -> bool:
+            if target_id is not None and target_id not in g_cand.nodes:
+                return False
+            return not any(h not in g_cand.nodes for h in hints_a)
+
+        if not _audit_submodel_matches(graph):
+            alt_a = self._resolve_alternate_adapter_submodel(
+                source_path, graph_data, graph, _audit_submodel_matches
+            )
+            if alt_a is not None:
+                graph, cache_hit = alt_a
+
+        eff_src = source_path
+        if eff_src is None and graph_data is None and isinstance(self.default_source, (str, os.PathLike)):
+            eff_src = os.fspath(self.default_source)
+
+        res = audit_regimes_on_graph(
+            graph=graph,
+            target_id=target_id,
+            focus_variables=focus_variables,
+            domain_bounds=domain_bounds,
+            expected_monotonicity=expected_monotonicity,
+            income_variable=income_variable,
+            max_effective_marginal_rate=max_effective_marginal_rate,
+            cliff_abs_tol=cliff_abs_tol,
+            cliff_rel_tol=cliff_rel_tol,
+            synthesize_repair=synthesize_repair,
+            repair_controls=repair_controls,
+            repair_bounds=repair_bounds,
+            repair_sweep_var=repair_sweep_var,
+            repair_min_slope=repair_min_slope,
+            source_path=eff_src,
+            oracle=self,
+            repo_engine=self._repo_engine,
+        )
         res["cache_hit"] = cache_hit
         return _clean_json_val(res)

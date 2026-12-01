@@ -146,7 +146,7 @@ class TestMCPProtocolAndTransport:
             async with create_connected_server_and_client_session(server) as session:
                 tools_resp = await session.list_tools()
                 tool_map = {t.name: t for t in tools_resp.tools}
-                assert set(tool_map.keys()) == {"cge_trace", "cge_do", "cge_solve", "cge_prove"}
+                assert set(tool_map.keys()) == {"cge_trace", "cge_do", "cge_solve", "cge_prove", "cge_audit_regimes"}
 
                 for tool in tool_map.values():
                     assert tool.description and len(tool.description) > 20
@@ -208,7 +208,7 @@ class TestMCPProtocolAndTransport:
                     async with ClientSession(read_stream, write_stream) as session:
                         await session.initialize()
                         tools = await session.list_tools()
-                        assert {t.name for t in tools.tools} == {"cge_trace", "cge_do", "cge_solve", "cge_prove"}
+                        assert {t.name for t in tools.tools} == {"cge_trace", "cge_do", "cge_solve", "cge_prove", "cge_audit_regimes"}
 
                         res_trace = _extract_mcp_json(await session.call_tool("cge_trace", {}))
                         assert res_trace["status"] == "OK"
@@ -278,6 +278,7 @@ class TestMCPProtocolAndTransport:
                             "cge_do",
                             "cge_solve",
                             "cge_prove",
+                            "cge_audit_regimes",
                         }
 
                         r_trace = _extract_mcp_json(
@@ -436,6 +437,7 @@ class TestMCPProtocolAndTransport:
                             "cge_do",
                             "cge_solve",
                             "cge_prove",
+                            "cge_audit_regimes",
                         }
                         res_sse = _extract_mcp_json(
                             await sess_sse.call_tool(
