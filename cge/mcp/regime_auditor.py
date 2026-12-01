@@ -36,6 +36,7 @@ from scipy.stats import qmc
 
 from ..ingest_adapters.base import StaticRepoASTExtractor
 from ..ingest_adapters.engine import RepositoryCausalEngine
+from ..ingest_adapters.generic_adapter import GenericPackageAdapter
 from ..schema import CausalGraph, Constraint, Edge, Node, SourceReference
 from ..solver.strategies import _extract_linear_coeffs
 from .prover import (
@@ -193,6 +194,10 @@ class _PythonGroundTruthEvaluator:
                     sys.path.remove(self.import_parent)
             sys.dont_write_bytecode = prev_dw
 
+        proj_spec = (self.graph.metadata or {}).get("target_return_projection")
+        if proj_spec is not None:
+            ok_proj, fv_proj = GenericPackageAdapter.project_return_value(raw_out, proj_spec, self.target_id)
+            return fv_proj if ok_proj else None
         return self._extract_scalar_or_dict_metric(raw_out, self.target_id)
 
     def eval_both(self, leaf_vals: Dict[str, float]) -> Tuple[Optional[float], Optional[float]]:

@@ -229,8 +229,55 @@ class TestAdversarialZeroFalsePositivesAndEdgeCases:
         g_cyc.add_edge(Edge(source="b", target="a", type="exact_code"))
         assert cge_audit_regimes(graph_data=g_cyc.to_dict())["error_code"] == "ILL_POSED_CYCLE"
 
+    def test_projected_tuple_and_dataclass_returns_audited_on_live_python(self, tmp_path: Path) -> None:
+        """Verifies the GenericPackageAdapter.project_return_value connector inside _PythonGroundTruthEvaluator."""
+        pkg_dir = tmp_path / "projected_cliff_pkg"
+        pkg_dir.mkdir()
+        (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+        (pkg_dir / "models.py").write_text(
+            "from dataclasses import dataclass\n\n"
+            "@dataclass\n"
+            "class BenefitResult:\n"
+            "    net_payout: float\n"
+            "    fee: float\n",
+            encoding="utf-8",
+        )
+        (pkg_dir / "rules.py").write_text(
+            "from .models import BenefitResult\n\n"
+            "def evaluate_benefit(income: float = 100.0) -> BenefitResult:\n"
+            "    if income < 0.0 or income > 500.0:\n"
+            "        raise ValueError('out of range')\n"
+            "    payout = 1000.0 if income <= 200.0 else 400.0\n"
+            "    return BenefitResult(net_payout=payout - 0.5 * income, fee=0.05 * income)\n\n"
+            "def pair_cliff(x: float = 5.0) -> tuple[float, float]:\n"
+            "    if x < 0.0 or x > 20.0:\n"
+            "        raise ValueError('x out of range')\n"
+            "    val = 2.0 * x if x < 10.0 else 2.0 * x - 15.0\n"
+            "    return val, 0.1 * x\n",
+            encoding="utf-8",
+        )
+
+        res_dc = cge_audit_regimes(source_path=f"{pkg_dir}:evaluate_benefit")
+        assert res_dc["status"] == "PATHOLOGIES_CERTIFIED"
+        assert res_dc["verification_backend"] == "live_python_callable"
+        cliffs_dc = [c for c in res_dc["certified_cliffs"] if c["variable"] == "income"]
+        assert len(cliffs_dc) == 1
+        assert cliffs_dc[0]["cliff_kind"] == "STEP_CLIFF"
+        assert cliffs_dc[0]["jump_delta"] == pytest.approx(-600.0, abs=1e-4)
+        assert cliffs_dc[0]["python_ir_agreement_err"] <= 1e-6
+
+        res_tp = cge_audit_regimes(source_path=f"{pkg_dir}:pair_cliff")
+        assert res_tp["status"] == "PATHOLOGIES_CERTIFIED"
+        assert res_tp["verification_backend"] == "live_python_callable"
+        cliffs_tp = [c for c in res_tp["certified_cliffs"] if c["variable"] == "x"]
+        assert len(cliffs_tp) == 1
+        assert cliffs_tp[0]["cliff_kind"] == "STEP_CLIFF"
+        assert cliffs_tp[0]["jump_delta"] == pytest.approx(-15.0, abs=1e-4)
+        assert cliffs_tp[0]["python_ir_agreement_err"] <= 1e-6
+
 
 class TestSilentAIRefactoringBenchmarkAndOSSScan:
+    @pytest.mark.slow
     def test_silent_ai_refactoring_suite_100_recall_and_zero_fpr(self) -> None:
         oracle = ActorDBOracle(allow_auto_discovery=False)
         suite_res = evaluate_silent_ai_suite(oracle)
@@ -248,7 +295,8 @@ class TestSilentAIRefactoringBenchmarkAndOSSScan:
         assert cge_m["recall"] > sobol_m["recall"]
         assert cge_m["recall"] > rand_m["recall"]
 
-    def test_external_oss_spot_checks_and_mcp_protocol_tool(self) -> None:
+    @pytest.mark.slow
+    def test_external_oss_spot_checks(self) -> None:
         oracle = ActorDBOracle(allow_auto_discovery=False)
 
         # 1. episia:estimate_herd_immunity is C0-continuous at r0 == 1.0 -> ZERO false positive cliffs!
@@ -273,7 +321,8 @@ class TestSilentAIRefactoringBenchmarkAndOSSScan:
         ok_corpus, errs_corpus = verify_corpus()
         assert ok_corpus, f"Corpus modified: {errs_corpus}"
 
-        # 4. End-to-end FastMCP tool discovery & invocation for `cge_audit_regimes`
+    def test_mcp_protocol_tool_discovery_and_invocation(self) -> None:
+        """Fast in-memory FastMCP schema & invocation check for `cge_audit_regimes`."""
         srv = create_mcp_server(name="vanguard-regime-test", default_source=str(SHOWCASE_DIR))
 
         async def _mcp_check() -> None:
