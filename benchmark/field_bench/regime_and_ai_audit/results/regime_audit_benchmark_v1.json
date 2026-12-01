@@ -1,0 +1,1254 @@
+{
+  "schema_version": "1.0",
+  "experiment": "vanguard_v2_frontier_regime_and_ai_audit",
+  "showcase_evaluation": {
+    "household_tax_benefit": {
+      "status": "PATHOLOGIES_CERTIFIED",
+      "verification_backend": "live_python_callable",
+      "elapsed_ms": 5004.69,
+      "summary": {
+        "transition_surfaces_count": 14,
+        "piecewise_branches_checked": 14,
+        "reachable_branches_count": 26,
+        "unreachable_branches_count": 1,
+        "certified_cliffs_count": 2,
+        "continuous_hinges_count": 18,
+        "marginal_traps_count": 3,
+        "max_abs_cliff_jump": 1799.999981738,
+        "worst_marginal_derivative": -0.1265
+      },
+      "certified_cliffs": [
+        {
+          "status": "CERTIFIED_CLIFF",
+          "cliff_kind": "STEP_CLIFF",
+          "surface_id": "S_11",
+          "transition_surface": "-4000.0*dependents + Max(0.0, earned_income - Min(5000.0, Max(0.0, childcare_deduction)) - Min(23000.0, Max(0.0, retirement_contrib))) - 42000.0 == 0",
+          "variable": "earned_income",
+          "threshold_value": 46000.0,
+          "witness_context": {
+            "earned_income": 46000.0,
+            "dependents": 0.0,
+            "retirement_contrib": 3200.0,
+            "childcare_deduction": 800.0,
+            "voucher_base": 3600.0,
+            "post_cliff_base": 1800.0,
+            "voucher_phaseout_rate": 0.65
+          },
+          "witness_left": {
+            "earned_income": 45999.999954,
+            "dependents": 0.0,
+            "retirement_contrib": 3200.0,
+            "childcare_deduction": 800.0,
+            "voucher_base": 3600.0,
+            "post_cliff_base": 1800.0,
+            "voucher_phaseout_rate": 0.65
+          },
+          "witness_right": {
+            "earned_income": 46000.000046,
+            "dependents": 0.0,
+            "retirement_contrib": 3200.0,
+            "childcare_deduction": 800.0,
+            "voucher_base": 3600.0,
+            "post_cliff_base": 1800.0,
+            "voucher_phaseout_rate": 0.65
+          },
+          "epsilon_verified": 4.6e-05,
+          "target_left": 44360.999975919,
+          "target_right": 42560.999994181,
+          "jump_delta": -1799.999981738,
+          "abs_jump": 1799.999981738,
+          "relative_jump": 0.0405761814,
+          "slope_left": 0.5234999993,
+          "slope_right": -0.1265000004,
+          "ir_jump_delta": -1799.999981738,
+          "python_ir_agreement_err": 0.0,
+          "verification_backend": "live_python_callable",
+          "cross_module_files": [
+            "household_ledger.py",
+            "tax_benefit_cliffs/household_ledger.py",
+            "tax_benefit_cliffs/payroll_agi.py",
+            "tax_benefit_cliffs/subsidy_programs.py"
+          ],
+          "origin_nodes": [
+            "childcare_voucher"
+          ]
+        },
+        {
+          "status": "CERTIFIED_CLIFF",
+          "cliff_kind": "STEP_CLIFF",
+          "surface_id": "S_08",
+          "transition_surface": "Min(23000.0, Max(0.0, retirement_contrib)) - 5000.0 == 0",
+          "variable": "retirement_contrib",
+          "threshold_value": 5000.0,
+          "witness_context": {
+            "earned_income": 48000.0,
+            "dependents": 2.0,
+            "retirement_contrib": 5000.0,
+            "childcare_deduction": 2000.0,
+            "voucher_base": 3600.0,
+            "post_cliff_base": 1800.0,
+            "voucher_phaseout_rate": 0.65
+          },
+          "witness_left": {
+            "earned_income": 48000.0,
+            "dependents": 2.0,
+            "retirement_contrib": 4999.999995,
+            "childcare_deduction": 2000.0,
+            "voucher_base": 3600.0,
+            "post_cliff_base": 1800.0,
+            "voucher_phaseout_rate": 0.65
+          },
+          "witness_right": {
+            "earned_income": 48000.0,
+            "dependents": 2.0,
+            "retirement_contrib": 5000.000005,
+            "childcare_deduction": 2000.0,
+            "voucher_base": 3600.0,
+            "post_cliff_base": 1800.0,
+            "voucher_phaseout_rate": 0.65
+          },
+          "epsilon_verified": 5e-06,
+          "target_left": 46607.999998,
+          "target_right": 47008.000002,
+          "jump_delta": 400.000004,
+          "abs_jump": 400.000004,
+          "relative_jump": 0.00850919,
+          "slope_left": 0.4000000031,
+          "slope_right": 0.4000000031,
+          "ir_jump_delta": 400.000004,
+          "python_ir_agreement_err": 0.0,
+          "verification_backend": "live_python_callable",
+          "cross_module_files": [
+            "household_ledger.py",
+            "tax_benefit_cliffs/household_ledger.py",
+            "tax_benefit_cliffs/payroll_agi.py",
+            "tax_benefit_cliffs/subsidy_programs.py"
+          ],
+          "origin_nodes": [
+            "saver_match"
+          ]
+        }
+      ],
+      "marginal_traps": [
+        {
+          "status": "CERTIFIED_MARGINAL_TRAP",
+          "trap_kind": "EXCEEDS_MAX_EMTR",
+          "variable": "earned_income",
+          "regime_interval": [
+            56000.0,
+            57555.555555556
+          ],
+          "witness_midpoint": {
+            "earned_income": 56777.777777778,
+            "dependents": 2.0,
+            "retirement_contrib": 4000.0,
+            "childcare_deduction": 2000.0,
+            "voucher_base": 3600.0,
+            "post_cliff_base": 1800.0,
+            "voucher_phaseout_rate": 0.65
+          },
+          "witness_left": {
+            "earned_income": 56772.1000000002,
+            "dependents": 2.0,
+            "retirement_contrib": 4000.0,
+            "childcare_deduction": 2000.0,
+            "voucher_base": 3600.0,
+            "post_cliff_base": 1800.0,
+            "voucher_phaseout_rate": 0.65
+          },
+          "witness_right": {
+            "earned_income": 56783.4555555558,
+            "dependents": 2.0,
+            "retirement_contrib": 4000.0,
+            "childcare_deduction": 2000.0,
+            "voucher_base": 3600.0,
+            "post_cliff_base": 1800.0,
+            "voucher_phaseout_rate": 0.65
+          },
+          "target_at_midpoint": 48497.6111111111,
+          "target_left": 48498.32935,
+          "target_right": 48496.8928722222,
+          "marginal_derivative": -0.1265,
+          "effective_marginal_rate": 1.1265,
+          "verification_backend": "live_python_callable",
+          "cross_module_files": [
+            "household_ledger.py",
+            "tax_benefit_cliffs/household_ledger.py",
+            "tax_benefit_cliffs/payroll_agi.py",
+            "tax_benefit_cliffs/subsidy_programs.py"
+          ]
+        },
+        {
+          "status": "CERTIFIED_MARGINAL_TRAP",
+          "trap_kind": "EXCEEDS_MAX_EMTR",
+          "variable": "earned_income",
+          "regime_interval": [
+            49500.0,
+            52269.230769231
+          ],
+          "witness_midpoint": {
+            "earned_income": 50884.6153846155,
+            "dependents": 0.0,
+            "retirement_contrib": 6000.0,
+            "childcare_deduction": 1500.0,
+            "voucher_base": 3600.0,
+            "post_cliff_base": 1800.0,
+            "voucher_phaseout_rate": 0.65
+          },
+          "witness_left": {
+            "earned_income": 50879.526923077,
+            "dependents": 0.0,
+            "retirement_contrib": 6000.0,
+            "childcare_deduction": 1500.0,
+            "voucher_base": 3600.0,
+            "post_cliff_base": 1800.0,
+            "voucher_phaseout_rate": 0.65
+          },
+          "witness_right": {
+            "earned_income": 50889.703846154,
+            "dependents": 0.0,
+            "retirement_contrib": 6000.0,
+            "childcare_deduction": 1500.0,
+            "voucher_base": 3600.0,
+            "post_cliff_base": 1800.0,
+            "voucher_phaseout_rate": 0.65
+          },
+          "target_at_midpoint": 46018.0961538461,
+          "target_left": 46018.7398442308,
+          "target_right": 46017.4524634615,
+          "marginal_derivative": -0.1265,
+          "effective_marginal_rate": 1.1265,
+          "verification_backend": "live_python_callable",
+          "cross_module_files": [
+            "household_ledger.py",
+            "tax_benefit_cliffs/household_ledger.py",
+            "tax_benefit_cliffs/payroll_agi.py",
+            "tax_benefit_cliffs/subsidy_programs.py"
+          ]
+        },
+        {
+          "status": "CERTIFIED_MARGINAL_TRAP",
+          "trap_kind": "EXCEEDS_MAX_EMTR",
+          "variable": "earned_income",
+          "regime_interval": [
+            46000.0,
+            48769.230769231
+          ],
+          "witness_midpoint": {
+            "earned_income": 47384.6153846155,
+            "dependents": 0.0,
+            "retirement_contrib": 3200.0,
+            "childcare_deduction": 800.0,
+            "voucher_base": 3600.0,
+            "post_cliff_base": 1800.0,
+            "voucher_phaseout_rate": 0.65
+          },
+          "witness_left": {
+            "earned_income": 47379.876923077,
+            "dependents": 0.0,
+            "retirement_contrib": 3200.0,
+            "childcare_deduction": 800.0,
+            "voucher_base": 3600.0,
+            "post_cliff_base": 1800.0,
+            "voucher_phaseout_rate": 0.65
+          },
+          "witness_right": {
+            "earned_income": 47389.353846154,
+            "dependents": 0.0,
+            "retirement_contrib": 3200.0,
+            "childcare_deduction": 800.0,
+            "voucher_base": 3600.0,
+            "post_cliff_base": 1800.0,
+            "voucher_phaseout_rate": 0.65
+          },
+          "target_at_midpoint": 42385.8461538461,
+          "target_left": 42386.4455692308,
+          "target_right": 42385.2467384615,
+          "marginal_derivative": -0.1265,
+          "effective_marginal_rate": 1.1265,
+          "verification_backend": "live_python_callable",
+          "cross_module_files": [
+            "household_ledger.py",
+            "tax_benefit_cliffs/household_ledger.py",
+            "tax_benefit_cliffs/payroll_agi.py",
+            "tax_benefit_cliffs/subsidy_programs.py"
+          ]
+        }
+      ],
+      "unreachable_branches": [
+        {
+          "status": "UNREACHABLE_BRANCH",
+          "seal": "PROVEN",
+          "node_id": "saver_match",
+          "source_file": "household_ledger.py",
+          "branch_index": 0,
+          "raw_condition": "capped_ret >= 30000.0",
+          "composed_leaf_condition": "Min(23000.0, Max(0.0, retirement_contrib)) >= 30000.0",
+          "branch_expression": "1200.00000000000",
+          "proof_method": "interval_arithmetic_enclosure"
+        }
+      ],
+      "prescriptive_repair": {
+        "status": "REPAIRED_CERTIFIED",
+        "certificate_status": "CERTIFIED_OPTIMAL",
+        "seal": "PROVEN",
+        "problem_class": "QP",
+        "repaired_controls": {
+          "post_cliff_base": 3600.0,
+          "voucher_phaseout_rate": 0.3735
+        },
+        "parameter_deltas": {
+          "post_cliff_base": 1800.0,
+          "voucher_phaseout_rate": -0.2765
+        },
+        "perturbation_loss": 1.076452,
+        "synthesized_constraints": [
+          {
+            "id": "c_continuity_knot_4",
+            "kind": "continuity",
+            "expression": "post_cliff_base - 3600.0 == 0"
+          },
+          {
+            "id": "c_min_slope_r5_near_lo",
+            "kind": "min_marginal_slope",
+            "expression": "0.5235 - voucher_phaseout_rate >= 0.15"
+          }
+        ],
+        "post_repair_cliff_count": 0,
+        "post_repair_marginal_trap_count": 0,
+        "post_repair_certified_cliff_free": true
+      }
+    },
+    "saas_tiered_contract": {
+      "status": "PATHOLOGIES_CERTIFIED",
+      "verification_backend": "live_python_callable",
+      "elapsed_ms": 491.59,
+      "summary": {
+        "transition_surfaces_count": 5,
+        "piecewise_branches_checked": 10,
+        "reachable_branches_count": 16,
+        "unreachable_branches_count": 1,
+        "certified_cliffs_count": 2,
+        "continuous_hinges_count": 0,
+        "marginal_traps_count": 0,
+        "max_abs_cliff_jump": 1615.0,
+        "worst_marginal_derivative": null
+      },
+      "certified_cliffs": [
+        {
+          "status": "CERTIFIED_CLIFF",
+          "cliff_kind": "DISCRETE_TIER_CLIFF",
+          "surface_id": "S_05",
+          "transition_surface": "1.0*seats - 100.0 == 0",
+          "variable": "seats",
+          "threshold_value": 99.0,
+          "witness_context": {
+            "seats": 99.0,
+            "tier1_seat_price": 85.0,
+            "tier2_seat_price": 68.0,
+            "raw_uptime_pct": 99.2
+          },
+          "witness_left": {
+            "seats": 99.0,
+            "tier1_seat_price": 85.0,
+            "tier2_seat_price": 68.0,
+            "raw_uptime_pct": 99.2
+          },
+          "witness_right": {
+            "seats": 100.0,
+            "tier1_seat_price": 85.0,
+            "tier2_seat_price": 68.0,
+            "raw_uptime_pct": 99.2
+          },
+          "epsilon_verified": 1.0,
+          "target_left": 8515.0,
+          "target_right": 6900.0,
+          "jump_delta": -1615.0,
+          "abs_jump": 1615.0,
+          "relative_jump": 0.1896652965,
+          "within_tier_unit_slope": 85.0,
+          "ir_jump_delta": -1615.0,
+          "python_ir_agreement_err": 0.0,
+          "verification_backend": "live_python_callable",
+          "cross_module_files": [
+            "saas_tiers.py",
+            "tax_benefit_cliffs/saas_tiers.py"
+          ],
+          "origin_nodes": [
+            "net_contract_arr"
+          ]
+        },
+        {
+          "status": "CERTIFIED_CLIFF",
+          "cliff_kind": "STEP_CLIFF",
+          "surface_id": "S_04",
+          "transition_surface": "Min(99.5, Max(90.0, raw_uptime_pct)) - 99.0 == 0",
+          "variable": "raw_uptime_pct",
+          "threshold_value": 99.0,
+          "witness_context": {
+            "seats": 80.0,
+            "tier1_seat_price": 85.0,
+            "tier2_seat_price": 68.0,
+            "raw_uptime_pct": 99.0
+          },
+          "witness_left": {
+            "seats": 80.0,
+            "tier1_seat_price": 85.0,
+            "tier2_seat_price": 68.0,
+            "raw_uptime_pct": 98.999999901
+          },
+          "witness_right": {
+            "seats": 80.0,
+            "tier1_seat_price": 85.0,
+            "tier2_seat_price": 68.0,
+            "raw_uptime_pct": 99.000000099
+          },
+          "epsilon_verified": 9.9e-08,
+          "target_left": 6550.0,
+          "target_right": 6900.0,
+          "jump_delta": 350.0,
+          "abs_jump": 350.0,
+          "relative_jump": 0.0507246377,
+          "slope_left": 0.0,
+          "slope_right": 0.0,
+          "ir_jump_delta": 350.0,
+          "python_ir_agreement_err": 0.0,
+          "verification_backend": "live_python_callable",
+          "cross_module_files": [
+            "saas_tiers.py",
+            "tax_benefit_cliffs/saas_tiers.py"
+          ],
+          "origin_nodes": [
+            "net_contract_arr"
+          ]
+        }
+      ],
+      "unreachable_branches": [
+        {
+          "status": "UNREACHABLE_BRANCH",
+          "seal": "PROVEN",
+          "node_id": "net_contract_arr",
+          "source_file": "saas_tiers.py",
+          "branch_index": 0,
+          "raw_condition": "Min(99.5, Max(90.0, raw_uptime_pct)) >= 99.9",
+          "composed_leaf_condition": "Min(99.5, Max(90.0, raw_uptime_pct)) >= 99.9",
+          "branch_expression": "seats*tier1_seat_price + 500.0",
+          "proof_method": "interval_arithmetic_enclosure"
+        }
+      ]
+    }
+  },
+  "silent_ai_refactoring_suite": {
+    "total_clean_packages": 10,
+    "total_buggy_packages": 10,
+    "unit_tests_pass_rate_clean": 1.0,
+    "unit_tests_pass_rate_buggy": 1.0,
+    "methods_comparison": {
+      "unit_tests_pytest": {
+        "recall": 0.0,
+        "false_positive_rate": 0.0,
+        "bugs_detected": 0,
+        "false_positives": 0
+      },
+      "random_1000_metamorphic": {
+        "recall": 0.3,
+        "false_positive_rate": 0.0,
+        "bugs_detected": 3,
+        "false_positives": 0
+      },
+      "sobol_1000_metamorphic": {
+        "recall": 0.1,
+        "false_positive_rate": 0.0,
+        "bugs_detected": 1,
+        "false_positives": 0
+      },
+      "sobol_1000_with_unhit_branch_heuristic": {
+        "recall": 0.6,
+        "false_positive_rate": 0.1,
+        "bugs_detected": 6,
+        "false_positives": 1
+      },
+      "actordb_cge_audit_regimes": {
+        "recall": 1.0,
+        "false_positive_rate": 0.0,
+        "bugs_detected": 10,
+        "false_positives": 0
+      }
+    },
+    "cases": [
+      {
+        "case_id": "ai_01_joint_tax_unblended_cliff",
+        "domain": "tax_statute",
+        "expected_pathology": "STEP_CLIFF",
+        "unit_tests_pass_on_clean": true,
+        "unit_tests_pass_on_buggy": true,
+        "unit_tests_detected_bug": false,
+        "random_1000_detected_bug": false,
+        "random_1000_clean_fp": false,
+        "sobol_1000_detected_bug": false,
+        "sobol_1000_clean_fp": false,
+        "sobol_1000_plus_cov_detected_bug": true,
+        "sobol_1000_plus_cov_clean_fp": true,
+        "sobol_reasons": [
+          "unhit_branches:1"
+        ],
+        "cge_audit_clean_fp": false,
+        "cge_audit_detected_bug": true,
+        "cge_detected_kinds": [
+          "STEP_CLIFF"
+        ],
+        "cge_verification_backend": "live_python_callable",
+        "cge_clean_ms": 1692.16,
+        "cge_buggy_ms": 1557.16
+      },
+      {
+        "case_id": "ai_02_knife_edge_utilization_hole",
+        "domain": "cloud_billing",
+        "expected_pathology": "POINT_DISCONTINUITY",
+        "unit_tests_pass_on_clean": true,
+        "unit_tests_pass_on_buggy": true,
+        "unit_tests_detected_bug": false,
+        "random_1000_detected_bug": false,
+        "random_1000_clean_fp": false,
+        "sobol_1000_detected_bug": false,
+        "sobol_1000_clean_fp": false,
+        "sobol_1000_plus_cov_detected_bug": true,
+        "sobol_1000_plus_cov_clean_fp": false,
+        "sobol_reasons": [
+          "unhit_branches:1"
+        ],
+        "cge_audit_clean_fp": false,
+        "cge_audit_detected_bug": true,
+        "cge_detected_kinds": [
+          "POINT_DISCONTINUITY"
+        ],
+        "cge_verification_backend": "live_python_callable",
+        "cge_clean_ms": 82.06,
+        "cge_buggy_ms": 75.81
+      },
+      {
+        "case_id": "ai_03_clinical_clamped_icu_shadow",
+        "domain": "clinical_scoring",
+        "expected_pathology": "UNREACHABLE_BRANCH",
+        "unit_tests_pass_on_clean": true,
+        "unit_tests_pass_on_buggy": true,
+        "unit_tests_detected_bug": false,
+        "random_1000_detected_bug": false,
+        "random_1000_clean_fp": false,
+        "sobol_1000_detected_bug": false,
+        "sobol_1000_clean_fp": false,
+        "sobol_1000_plus_cov_detected_bug": true,
+        "sobol_1000_plus_cov_clean_fp": false,
+        "sobol_reasons": [
+          "unhit_branches:1"
+        ],
+        "cge_audit_clean_fp": false,
+        "cge_audit_detected_bug": true,
+        "cge_detected_kinds": [
+          "UNREACHABLE_BRANCH"
+        ],
+        "cge_verification_backend": "live_python_callable",
+        "cge_clean_ms": 1083.8,
+        "cge_buggy_ms": 1065.58
+      },
+      {
+        "case_id": "ai_04_narrow_stacked_phaseout_emtr",
+        "domain": "public_benefits",
+        "expected_pathology": "MARGINAL_TRAP",
+        "unit_tests_pass_on_clean": true,
+        "unit_tests_pass_on_buggy": true,
+        "unit_tests_detected_bug": false,
+        "random_1000_detected_bug": true,
+        "random_1000_clean_fp": false,
+        "sobol_1000_detected_bug": true,
+        "sobol_1000_clean_fp": false,
+        "sobol_1000_plus_cov_detected_bug": true,
+        "sobol_1000_plus_cov_clean_fp": false,
+        "sobol_reasons": [
+          "monotonicity_violation:wage_income"
+        ],
+        "cge_audit_clean_fp": false,
+        "cge_audit_detected_bug": true,
+        "cge_detected_kinds": [
+          "MARGINAL_TRAP"
+        ],
+        "cge_verification_backend": "live_python_callable",
+        "cge_clean_ms": 2361.48,
+        "cge_buggy_ms": 2444.55
+      },
+      {
+        "case_id": "ai_05_reordered_elif_vip_shadow",
+        "domain": "b2b_rebates",
+        "expected_pathology": "UNREACHABLE_BRANCH",
+        "unit_tests_pass_on_clean": true,
+        "unit_tests_pass_on_buggy": true,
+        "unit_tests_detected_bug": false,
+        "random_1000_detected_bug": false,
+        "random_1000_clean_fp": false,
+        "sobol_1000_detected_bug": false,
+        "sobol_1000_clean_fp": false,
+        "sobol_1000_plus_cov_detected_bug": true,
+        "sobol_1000_plus_cov_clean_fp": false,
+        "sobol_reasons": [
+          "unhit_branches:1"
+        ],
+        "cge_audit_clean_fp": false,
+        "cge_audit_detected_bug": true,
+        "cge_detected_kinds": [
+          "UNREACHABLE_BRANCH"
+        ],
+        "cge_verification_backend": "live_python_callable",
+        "cge_clean_ms": 129.82,
+        "cge_buggy_ms": 107.34
+      },
+      {
+        "case_id": "ai_06_cross_module_ms_sec_sla_cliff",
+        "domain": "sla_telemetry",
+        "expected_pathology": "STEP_CLIFF",
+        "unit_tests_pass_on_clean": true,
+        "unit_tests_pass_on_buggy": true,
+        "unit_tests_detected_bug": false,
+        "random_1000_detected_bug": true,
+        "random_1000_clean_fp": false,
+        "sobol_1000_detected_bug": false,
+        "sobol_1000_clean_fp": false,
+        "sobol_1000_plus_cov_detected_bug": false,
+        "sobol_1000_plus_cov_clean_fp": false,
+        "sobol_reasons": [],
+        "cge_audit_clean_fp": false,
+        "cge_audit_detected_bug": true,
+        "cge_detected_kinds": [
+          "STEP_CLIFF"
+        ],
+        "cge_verification_backend": "live_python_callable",
+        "cge_clean_ms": 100.68,
+        "cge_buggy_ms": 77.17
+      },
+      {
+        "case_id": "ai_07_discrete_wholesale_retro_cliff",
+        "domain": "supply_chain_pricing",
+        "expected_pathology": "DISCRETE_TIER_CLIFF",
+        "unit_tests_pass_on_clean": true,
+        "unit_tests_pass_on_buggy": true,
+        "unit_tests_detected_bug": false,
+        "random_1000_detected_bug": true,
+        "random_1000_clean_fp": false,
+        "sobol_1000_detected_bug": false,
+        "sobol_1000_clean_fp": false,
+        "sobol_1000_plus_cov_detected_bug": false,
+        "sobol_1000_plus_cov_clean_fp": false,
+        "sobol_reasons": [],
+        "cge_audit_clean_fp": false,
+        "cge_audit_detected_bug": true,
+        "cge_detected_kinds": [
+          "DISCRETE_TIER_CLIFF"
+        ],
+        "cge_verification_backend": "live_python_callable",
+        "cge_clean_ms": 95.88,
+        "cge_buggy_ms": 84.84
+      },
+      {
+        "case_id": "ai_08_actuarial_stoploss_sign_cliff",
+        "domain": "insurance_claims",
+        "expected_pathology": "STEP_CLIFF",
+        "unit_tests_pass_on_clean": true,
+        "unit_tests_pass_on_buggy": true,
+        "unit_tests_detected_bug": false,
+        "random_1000_detected_bug": false,
+        "random_1000_clean_fp": false,
+        "sobol_1000_detected_bug": false,
+        "sobol_1000_clean_fp": false,
+        "sobol_1000_plus_cov_detected_bug": false,
+        "sobol_1000_plus_cov_clean_fp": false,
+        "sobol_reasons": [],
+        "cge_audit_clean_fp": false,
+        "cge_audit_detected_bug": true,
+        "cge_detected_kinds": [
+          "STEP_CLIFF"
+        ],
+        "cge_verification_backend": "live_python_callable",
+        "cge_clean_ms": 216.91,
+        "cge_buggy_ms": 249.92
+      },
+      {
+        "case_id": "ai_09_qm_guard_dead_subprime_branch",
+        "domain": "mortgage_underwriting",
+        "expected_pathology": "UNREACHABLE_BRANCH",
+        "unit_tests_pass_on_clean": true,
+        "unit_tests_pass_on_buggy": true,
+        "unit_tests_detected_bug": false,
+        "random_1000_detected_bug": false,
+        "random_1000_clean_fp": false,
+        "sobol_1000_detected_bug": false,
+        "sobol_1000_clean_fp": false,
+        "sobol_1000_plus_cov_detected_bug": true,
+        "sobol_1000_plus_cov_clean_fp": false,
+        "sobol_reasons": [
+          "unhit_branches:1"
+        ],
+        "cge_audit_clean_fp": false,
+        "cge_audit_detected_bug": true,
+        "cge_detected_kinds": [
+          "UNREACHABLE_BRANCH"
+        ],
+        "cge_verification_backend": "live_python_callable",
+        "cge_clean_ms": 109.67,
+        "cge_buggy_ms": 84.25
+      },
+      {
+        "case_id": "ai_10_surge_weather_corner_cliff",
+        "domain": "fleet_dispatch_pricing",
+        "expected_pathology": "STEP_CLIFF",
+        "unit_tests_pass_on_clean": true,
+        "unit_tests_pass_on_buggy": true,
+        "unit_tests_detected_bug": false,
+        "random_1000_detected_bug": false,
+        "random_1000_clean_fp": false,
+        "sobol_1000_detected_bug": false,
+        "sobol_1000_clean_fp": false,
+        "sobol_1000_plus_cov_detected_bug": false,
+        "sobol_1000_plus_cov_clean_fp": false,
+        "sobol_reasons": [],
+        "cge_audit_clean_fp": false,
+        "cge_audit_detected_bug": true,
+        "cge_detected_kinds": [
+          "STEP_CLIFF"
+        ],
+        "cge_verification_backend": "live_python_callable",
+        "cge_clean_ms": 134.0,
+        "cge_buggy_ms": 91.61
+      }
+    ]
+  },
+  "external_oss_corpus_scan": {
+    "elapsed_seconds": 123.69,
+    "frozen_corpus_sha256_verified": true,
+    "total_piecewise_functions_audited": 71,
+    "functions_with_certified_cliffs": 27,
+    "functions_proven_c0_continuous": 44,
+    "total_certified_cliffs": 106,
+    "total_continuous_hinges": 52,
+    "total_unreachable_branches": 19,
+    "max_python_ir_agreement_rel_err": 0.0,
+    "packages": {
+      "amortization": {
+        "symbolic_certified_count": 0,
+        "piecewise_functions_audited": 0,
+        "functions_with_certified_cliffs": 0,
+        "total_certified_cliffs": 0,
+        "total_continuous_hinges": 0
+      },
+      "stockpyl": {
+        "symbolic_certified_count": 0,
+        "piecewise_functions_audited": 0,
+        "functions_with_certified_cliffs": 0,
+        "total_certified_cliffs": 0,
+        "total_continuous_hinges": 0
+      },
+      "episia": {
+        "symbolic_certified_count": 4,
+        "piecewise_functions_audited": 1,
+        "functions_with_certified_cliffs": 0,
+        "functions_continuous_hinge_only": 1,
+        "total_certified_cliffs": 0,
+        "total_continuous_hinges": 1
+      },
+      "fluids": {
+        "symbolic_certified_count": 412,
+        "piecewise_functions_audited": 70,
+        "functions_with_certified_cliffs": 27,
+        "functions_continuous_hinge_only": 43,
+        "total_certified_cliffs": 106,
+        "total_continuous_hinges": 51
+      }
+    },
+    "findings": [
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/geometry.py",
+        "fn_name": "V_vertical_conical_concave",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 2,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "h",
+          "threshold_value": 10.215,
+          "target_left": -1112.9286729045,
+          "target_right": 1112.9286762433,
+          "jump_delta": 2225.8573491479,
+          "relative_jump": 1.999999997,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/geometry.py",
+        "fn_name": "V_vertical_torispherical",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 7,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "k",
+          "threshold_value": 4.2323200547,
+          "target_left": -120293.0471579545,
+          "target_right": 47134.1636600542,
+          "jump_delta": 167427.2108180086,
+          "relative_jump": 1.3918278302,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/two_phase_voidage.py",
+        "fn_name": "Kawahara",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 4,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "D",
+          "threshold_value": 0.00025,
+          "target_left": -0.0497882865,
+          "target_right": 6.1695249578,
+          "jump_delta": 6.2193132443,
+          "relative_jump": 1.0080700357,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/particle_size_distribution.py",
+        "fn_name": "pdf_Gates_Gaudin_Schuhman",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 2,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "d",
+          "threshold_value": 1.67675,
+          "target_left": 4.7055315018,
+          "target_right": 0.0,
+          "jump_delta": -4.7055315018,
+          "relative_jump": 1.0,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/two_phase_voidage.py",
+        "fn_name": "Graham",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 3,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "D",
+          "threshold_value": 7.1260915494,
+          "target_left": 0.2694987952,
+          "target_right": 0.0,
+          "jump_delta": -0.2694987952,
+          "relative_jump": 1.0,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/drag.py",
+        "fn_name": "Clift",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 4,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "Re",
+          "threshold_value": 400000.0,
+          "target_left": 0.0890820483,
+          "target_right": 0.5743913984,
+          "jump_delta": 0.4853093502,
+          "relative_jump": 0.8449105462,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/saltation.py",
+        "fn_name": "Matsumoto_1977",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 8,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "rhog",
+          "threshold_value": 0.9071138678,
+          "target_left": 0.9753398837,
+          "target_right": 5.8205118394,
+          "jump_delta": 4.8451719557,
+          "relative_jump": 0.8324305644,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/geometry.py",
+        "fn_name": "V_vertical_ellipsoidal_concave",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 2,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "h",
+          "threshold_value": 10.215,
+          "target_left": 278.2321680175,
+          "target_right": 1391.1608450955,
+          "jump_delta": 1112.928677078,
+          "relative_jump": 0.8000000007,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/geometry.py",
+        "fn_name": "V_vertical_spherical_concave",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 4,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "a",
+          "threshold_value": 10.41,
+          "target_left": 690.2922963992,
+          "target_right": 2920.1853454621,
+          "jump_delta": 2229.8930490629,
+          "relative_jump": 0.7636135331,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/mixing.py",
+        "fn_name": "size_tee",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 4,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "D2",
+          "threshold_value": 1.1952286093,
+          "target_left": 0.6435649395,
+          "target_right": 0.2261349969,
+          "jump_delta": -0.4174299426,
+          "relative_jump": 0.6486213231,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/fittings.py",
+        "fn_name": "K_run_diverging_Crane",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 2,
+        "continuous_hinges_count": 2,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "D_branch",
+          "threshold_value": 3.4312293752,
+          "target_left": 0.2158765332,
+          "target_right": 0.0759788916,
+          "jump_delta": -0.1398976416,
+          "relative_jump": 0.6480446927,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/two_phase_voidage.py",
+        "fn_name": "Kopte_Newell_Chato",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 7,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "x",
+          "threshold_value": 0.8576512539,
+          "target_left": 0.901588746,
+          "target_right": 0.3578194999,
+          "jump_delta": -0.5437692461,
+          "relative_jump": 0.6031233736,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/two_phase.py",
+        "fn_name": "Lockhart_Martinelli",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 8,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "D",
+          "threshold_value": 0.0002864502,
+          "target_left": 9.038091348224131e+16,
+          "target_right": 4.421920461473218e+16,
+          "jump_delta": -4.616170886750914e+16,
+          "relative_jump": 0.5107462083,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/jet_pump.py",
+        "fn_name": "vacuum_air_leakage_HEI2633",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 4,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "P_atm",
+          "threshold_value": 401.5571052632,
+          "target_left": 0.0003132366,
+          "target_right": 0.0006193282,
+          "jump_delta": 0.0003060916,
+          "relative_jump": 0.4942317036,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/two_phase.py",
+        "fn_name": "friction_factor_Kim_Mudawar",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 2,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "Re",
+          "threshold_value": 2000.0,
+          "target_left": 0.032,
+          "target_right": 0.0472530215,
+          "jump_delta": 0.0152530214,
+          "relative_jump": 0.322794627,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/two_phase.py",
+        "fn_name": "Kim_Mudawar",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 3,
+        "continuous_hinges_count": 1,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "D",
+          "threshold_value": 0.0005734671,
+          "target_left": 548479771743190.6,
+          "target_right": 380463609156731.75,
+          "jump_delta": -168016162586458.88,
+          "relative_jump": 0.3063306456,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/pump.py",
+        "fn_name": "motor_efficiency_underloaded",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 8,
+        "continuous_hinges_count": 3,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "P",
+          "threshold_value": 3728.4993579113,
+          "target_left": 0.6707272598,
+          "target_right": 0.8036689833,
+          "jump_delta": 0.1329417235,
+          "relative_jump": 0.1654185072,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/friction.py",
+        "fn_name": "friction_plate_Martin_1999",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 1,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "Re",
+          "threshold_value": 2000.0,
+          "target_left": 0.1324319427,
+          "target_right": 0.1522676086,
+          "jump_delta": 0.019835666,
+          "relative_jump": 0.1302684539,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/friction.py",
+        "fn_name": "friction_plate_Martin_VDI",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 1,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "Re",
+          "threshold_value": 2000.0,
+          "target_left": 0.1324319658,
+          "target_right": 0.1519528534,
+          "jump_delta": 0.0195208876,
+          "relative_jump": 0.1284667391,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/fittings.py",
+        "fn_name": "K_branch_diverging_Crane",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 14,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "angle",
+          "threshold_value": 75.0,
+          "target_left": 92.1968012705,
+          "target_right": 100.8446528316,
+          "jump_delta": 8.6478515612,
+          "relative_jump": 0.0857541904,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/two_phase_voidage.py",
+        "fn_name": "Domanski_Didion",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 3,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "mug",
+          "threshold_value": 3.8e-09,
+          "target_left": 0.4614938499,
+          "target_right": 0.4714645256,
+          "jump_delta": 0.0099706757,
+          "relative_jump": 0.0211483053,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/two_phase_voidage.py",
+        "fn_name": "Tandon_Varma_Gupta",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 2,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "D",
+          "threshold_value": 0.0011317685,
+          "target_left": 0.6069708848,
+          "target_right": 0.5967896627,
+          "jump_delta": -0.0101812222,
+          "relative_jump": 0.016773823,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/fittings.py",
+        "fn_name": "contraction_conical_Crane",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 3,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "l",
+          "threshold_value": 10.6626759749,
+          "target_left": 0.3021096259,
+          "target_right": 0.2990228494,
+          "jump_delta": -0.0030867766,
+          "relative_jump": 0.0102174055,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/fittings.py",
+        "fn_name": "diffuser_conical_Crane",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 1,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "angle",
+          "threshold_value": 45.0,
+          "target_left": 1402.5250018449,
+          "target_right": 1409.6055588162,
+          "jump_delta": 7.0805569713,
+          "relative_jump": 0.0050230768,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/safety_valve.py",
+        "fn_name": "API520_N",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 1,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "P1",
+          "threshold_value": 10339000.0,
+          "target_left": 1.0,
+          "target_right": 0.9956761981,
+          "jump_delta": -0.0043238019,
+          "relative_jump": 0.0043238019,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/saltation.py",
+        "fn_name": "Geldart_Ling",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 1,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "D",
+          "threshold_value": 0.0655774206,
+          "target_left": 55.3970278975,
+          "target_right": 55.158241644,
+          "jump_delta": -0.2387862534,
+          "relative_jump": 0.0043104524,
+          "python_ir_agreement_err": 0.0
+        }
+      },
+      {
+        "pkg_id": "fluids",
+        "rel_file": "fluids/drag.py",
+        "fn_name": "Morsi_Alexander",
+        "verification_backend": "live_python_callable",
+        "certified_cliffs_count": 5,
+        "continuous_hinges_count": 0,
+        "top_cliff": {
+          "cliff_kind": "STEP_CLIFF",
+          "variable": "Re",
+          "threshold_value": 1.0,
+          "target_left": 26.5103000229,
+          "target_right": 26.4997999786,
+          "jump_delta": -0.0105000443,
+          "relative_jump": 0.0003960741,
+          "python_ir_agreement_err": 0.0
+        }
+      }
+    ]
+  }
+}

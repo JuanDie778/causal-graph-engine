@@ -1,0 +1,61 @@
+version: "1.0"
+system_id: "tax_benefit_and_saas_cliffs"
+default_submodel: "evaluate_household_net_income"
+
+submodels:
+  evaluate_household_net_income:
+    entrypoint: "household_ledger.py:evaluate_household_net_income"
+    target: "net_disposable_income"
+    sense: "max"
+    controls:
+      voucher_base:
+        bounds: [0.0, 6000.0]
+        default: 3600.0
+      post_cliff_base:
+        bounds: [0.0, 6000.0]
+        default: 1800.0
+      voucher_phaseout_rate:
+        bounds: [0.05, 0.90]
+        default: 0.65
+    exogenous:
+      earned_income:
+        bounds: [0.0, 200000.0]
+        default: 48000.0
+      dependents:
+        bounds: [0, 6]
+        default: 2
+      retirement_contrib:
+        bounds: [0.0, 40000.0]
+        default: 4000.0
+      childcare_deduction:
+        bounds: [0.0, 10000.0]
+        default: 2000.0
+    constraints:
+      c_fiscal_transfer_cap:
+        type: "hard"
+        expression: "total_benefits <= 7200.0"
+        description: "Statutory per-household public transfer ceiling"
+
+  evaluate_b2b_tiered_contract:
+    entrypoint: "saas_tiers.py:evaluate_b2b_tiered_contract"
+    target: "net_contract_arr"
+    sense: "max"
+    controls:
+      tier1_seat_price:
+        bounds: [20.0, 200.0]
+        default: 85.0
+      tier2_seat_price:
+        bounds: [15.0, 200.0]
+        default: 68.0
+    exogenous:
+      seats:
+        bounds: [1, 500]
+        default: 80
+      raw_uptime_pct:
+        bounds: [90.0, 100.0]
+        default: 99.2
+    constraints:
+      c_min_arr:
+        type: "hard"
+        expression: "net_contract_arr >= 0.0"
+        description: "Non-negative net annual contract value"

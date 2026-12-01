@@ -19,6 +19,7 @@ from mcp.server.fastmcp import FastMCP
 
 from . import (
     SERVER_INSTRUCTIONS,
+    cge_audit_regimes,
     cge_do,
     cge_prove,
     cge_solve,
@@ -237,6 +238,52 @@ def create_mcp_server(
             )
         )
 
+    @server.tool(
+        name="cge_audit_regimes",
+        description=(
+            "Formally audit piecewise transition surfaces across modules, detect and certify jump discontinuities "
+            "(`CERTIFIED_CLIFF` empirically verified against original Python execution at x* +- eps), >100% effective "
+            "marginal rate traps (`CERTIFIED_MARGINAL_TRAP`), and shadowed/dead regimes (`UNREACHABLE_BRANCH`), with "
+            "optional prescriptive cliff-elimination synthesis via `cge_solve` (`synthesize_repair=True`)."
+        ),
+    )
+    async def cge_audit_regimes(
+        target_id: Optional[str] = None,
+        focus_variables: Optional[List[str]] = None,
+        domain_bounds: Optional[Dict[str, List[float]]] = None,
+        expected_monotonicity: Optional[Dict[str, str]] = None,
+        income_variable: Optional[str] = None,
+        max_effective_marginal_rate: float = 1.0,
+        cliff_abs_tol: float = 1e-4,
+        cliff_rel_tol: float = 1e-4,
+        synthesize_repair: bool = False,
+        repair_controls: Optional[List[str]] = None,
+        repair_bounds: Optional[Dict[str, List[float]]] = None,
+        repair_sweep_var: Optional[str] = None,
+        repair_min_slope: float = 0.0,
+        source_path: Optional[str] = None,
+        graph_data: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        return await _run_oracle_tool(
+            lambda: oracle.audit_regimes(
+                target_id=target_id,
+                focus_variables=focus_variables,
+                domain_bounds=domain_bounds,
+                expected_monotonicity=expected_monotonicity,
+                income_variable=income_variable,
+                max_effective_marginal_rate=max_effective_marginal_rate,
+                cliff_abs_tol=cliff_abs_tol,
+                cliff_rel_tol=cliff_rel_tol,
+                synthesize_repair=synthesize_repair,
+                repair_controls=repair_controls,
+                repair_bounds=repair_bounds,
+                repair_sweep_var=repair_sweep_var,
+                repair_min_slope=repair_min_slope,
+                source_path=source_path,
+                graph_data=graph_data,
+            )
+        )
+
     return server
 
 
@@ -245,6 +292,7 @@ mcp: FastMCP = create_mcp_server(oracle=default_oracle)
 
 __all__ = [
     "SERVER_INSTRUCTIONS",
+    "cge_audit_regimes",
     "cge_do",
     "cge_prove",
     "cge_solve",
