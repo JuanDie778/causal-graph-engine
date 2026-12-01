@@ -416,12 +416,13 @@ def compute_hard_constraint_violation(
         if k not in explicit_control_vars and _is_finite_number(v):
             env[k] = float(v)
             fixed_param_keys.add(k)
-    fixed_params = task.parameters.get("fixed_params")
-    if isinstance(fixed_params, dict):
-        for k, v in fixed_params.items():
-            if k not in explicit_control_vars and _is_finite_number(v):
-                env[k] = float(v)
-                fixed_param_keys.add(k)
+    for fp_key in ("fixed_params", "fixed_parameters"):
+        fixed_params = task.parameters.get(fp_key)
+        if isinstance(fixed_params, dict):
+            for k, v in fixed_params.items():
+                if k not in explicit_control_vars and _is_finite_number(v):
+                    env[k] = float(v)
+                    fixed_param_keys.add(k)
 
     require_controls = (bool(hard_constraints) or bool(bounds)) and task.grading_rubric == "bounded_optimization"
 
@@ -475,9 +476,9 @@ def compute_hard_constraint_violation(
                 total_violation += val - ub
                 violated_names.append(f"bound_upper:{var_name}")
 
-    # Overlay additional non-fixed numeric controls without ever overwriting fixed task parameters
+    # Overlay additional non-fixed numeric controls without ever overwriting fixed task parameters or math constants
     for k, v in controls.items():
-        if k in bound_vars or k in fixed_param_keys:
+        if k in bound_vars or k in fixed_param_keys or (k in _SAFE_CONSTANTS and k not in explicit_control_vars):
             continue
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             if math.isfinite(float(v)):

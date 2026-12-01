@@ -1,4 +1,4 @@
-.PHONY: install install-dev test test-fast test-unit test-e2e test-full or_bench fidelity lint verify-baseline verify-field-corpus probe-e1 mcp diff dogfood ui clean
+.PHONY: install install-dev test test-fast test-unit test-e2e test-full or_bench fidelity lint verify-baseline verify-field-tasks verify-field-corpus probe-e1 mcp diff dogfood ui clean
 
 PY ?= python
 BASE_REF ?=
@@ -38,8 +38,11 @@ verify-baseline:
 	$(PY) benchmark/baseline_bench/generate_manifest.py --verify
 	$(PY) benchmark/baseline_bench/ground_truth.py --verify
 
-verify-field-corpus:
-	$(PY) benchmark/field_bench/freeze_corpus.py --verify
+verify-field-tasks:
+	$(PY) -B benchmark/field_bench/ground_truth.py --verify
+
+verify-field-corpus: verify-field-tasks
+	$(PY) -B benchmark/field_bench/freeze_corpus.py --verify
 
 probe-e1:
 	$(PY) benchmark/field_bench/coverage_probe.py --output-dir benchmark/field_bench/results
