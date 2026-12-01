@@ -1,4 +1,4 @@
-.PHONY: install install-dev test test-fast test-unit test-e2e test-full or_bench fidelity lint verify-baseline verify-field-tasks verify-field-corpus probe-e1 mcp diff dogfood ui clean
+.PHONY: install install-dev test test-fast test-unit test-e2e test-full or_bench fidelity lint verify-baseline verify-field-tasks verify-field-corpus probe-e1 dry-run-e2-mock mcp diff dogfood ui clean
 
 PY ?= python
 BASE_REF ?=
@@ -46,6 +46,9 @@ verify-field-corpus: verify-field-tasks
 
 probe-e1:
 	$(PY) benchmark/field_bench/coverage_probe.py --output-dir benchmark/field_bench/results
+
+dry-run-e2-mock:
+	$(PY) -B benchmark/field_bench/agent_runner.py --provider mock --split public --arms A0 A1 --dry-run --output-dir .tmp_e2_mock
 
 mcp:
 	$(PY) -m cge.mcp --transport stdio
