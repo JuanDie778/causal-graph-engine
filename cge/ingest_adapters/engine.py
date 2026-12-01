@@ -76,12 +76,18 @@ class RepositoryCausalEngine:
         s = (raw_path or "").strip()
         if not s:
             return None
-        if os.path.exists(s):
-            return Path(s).resolve()
-        if not os.path.isabs(s):
-            cand = self.workspace_root / s
-            if cand.exists():
-                return cand.resolve()
+        # Reject non-drive-letter colons (e.g. `dir:submodel`) to prevent Windows NTFS ADS WinError 267
+        if ":" in s[2:] or (len(s) >= 2 and s[1] == ":" and not (len(s) == 2 or s[2] in ("/", "\\"))):
+            return None
+        try:
+            if os.path.exists(s):
+                return Path(s).resolve()
+            if not os.path.isabs(s):
+                cand = self.workspace_root / s
+                if cand.exists():
+                    return cand.resolve()
+        except OSError:
+            return None
         return None
 
     def detect_repo_id_for_dir(self, dir_path: Path) -> Optional[str]:
@@ -242,13 +248,13 @@ class RepositoryCausalEngine:
         base_str = body
         explicit_submodel: Optional[str] = None
 
-        if body not in self.ADAPTER_REGISTRY and self._resolve_existing_path(body) is None and ":" in body:
+        if body not in self.ADAPTER_REGISTRY and ":" in body:
             left, right = body.rsplit(":", 1)
             left_clean = left.strip()
             right_clean = right.strip()
             if (
                 len(left_clean) >= 2
-                and bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", right_clean))
+                and bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?", right_clean))
                 and (
                     left_clean in self.ADAPTER_REGISTRY
                     or self._resolve_existing_path(left_clean) is not None
