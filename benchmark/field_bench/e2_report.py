@@ -306,6 +306,15 @@ def compute_mcnemar_exact(
     }
 
 
+def _index_by_rep_task(records: Sequence[Dict[str, Any]]) -> Dict[Tuple[int, str], Dict[str, Any]]:
+    """Indexes records by ``(rep, task_id)``, keeping the latest record if duplicates exist."""
+    indexed: Dict[Tuple[int, str], Dict[str, Any]] = {}
+    for r in records:
+        if r.get("task_id"):
+            indexed[(_rep_val(r), str(r["task_id"]))] = r
+    return indexed
+
+
 def compute_paired_mcnemar_suite(
     a0_records: Sequence[Dict[str, Any]],
     a1_records: Sequence[Dict[str, Any]],
@@ -313,29 +322,30 @@ def compute_paired_mcnemar_suite(
     """Computes task-aggregated (primary), per-repetition, and descriptive pooled McNemar tests.
 
     Avoids pseudoreplication by treating each unique ``task_id`` as the primary
-    independent experimental unit (strict majority vote ``pass_rate > 0.5``
-    across repetitions, plus an exact paired sign test on task pass rates) and
-    additionally breaking down McNemar separately for every repetition.
+    independent experimental unit over matched ``(rep, task_id)`` pairs present
+    in BOTH arms (strict majority vote ``pass_rate > 0.5`` across matched
+    repetitions, plus an exact paired sign test on task pass rates) and
+    additionally breaking down McNemar separately for every matched repetition.
     """
-    a0_by_task: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    a1_by_task: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    for r in a0_records:
-        if r.get("task_id"):
-            a0_by_task[str(r["task_id"])].append(r)
-    for r in a1_records:
-        if r.get("task_id"):
-            a1_by_task[str(r["task_id"])].append(r)
+    a0_by_rep_task = _index_by_rep_task(a0_records)
+    a1_by_rep_task = _index_by_rep_task(a1_records)
 
-    common_tasks = sorted(set(a0_by_task) & set(a1_by_task))
+    common_pairs = sorted(set(a0_by_rep_task) & set(a1_by_rep_task))
+    matched_reps_by_task: Dict[str, List[int]] = defaultdict(list)
+    matched_tasks_by_rep: Dict[int, List[str]] = defaultdict(list)
+    for rep, tid in common_pairs:
+        matched_reps_by_task[tid].append(rep)
+        matched_tasks_by_rep[rep].append(tid)
 
-    # 1. Primary: task-level aggregated McNemar (1 paired observation per task_id)
+    common_tasks = sorted(matched_reps_by_task)
+
+    # 1. Primary: task-level aggregated McNemar over matched (rep, task_id) pairs (1 unit per task_id)
     tl_11 = tl_01 = tl_10 = tl_00 = 0
     rate_a1_wins = rate_a0_wins = rate_ties = 0
     for tid in common_tasks:
-        r0 = a0_by_task[tid]
-        r1 = a1_by_task[tid]
-        p0_rate = sum(1 for x in r0 if _is_passed(x)) / len(r0)
-        p1_rate = sum(1 for x in r1 if _is_passed(x)) / len(r1)
+        reps_for_tid = matched_reps_by_task[tid]
+        p0_rate = sum(1 for rep in reps_for_tid if _is_passed(a0_by_rep_task[(rep, tid)])) / len(reps_for_tid)
+        p1_rate = sum(1 for rep in reps_for_tid if _is_passed(a1_by_rep_task[(rep, tid)])) / len(reps_for_tid)
         ok0 = p0_rate > 0.5
         ok1 = p1_rate > 0.5
         if ok0 and ok1:
@@ -368,43 +378,40 @@ def compute_paired_mcnemar_suite(
         if rate_discordant > 0
         else 1.0
     )
+    rate_sign_p_one = (
+        float(
+            scipy_stats.binomtest(
+                k=rate_a1_wins,
+                n=rate_discordant,
+                p=0.5,
+                alternative="greater",
+            ).pvalue
+        )
+        if rate_discordant > 0
+        else 1.0
+    )
+    matched_rep_counts = [len(matched_reps_by_task[tid]) for tid in common_tasks]
     task_level.update(
         {
             "n_tasks": len(common_tasks),
-            "aggregation_rule": "strict_majority_gt_0.5",
+            "n_matched_reps_per_task_min": min(matched_rep_counts) if matched_rep_counts else 0,
+            "n_matched_reps_per_task_max": max(matched_rep_counts) if matched_rep_counts else 0,
+            "aggregation_rule": "strict_majority_gt_0.5_matched_reps",
             "is_primary_inference": True,
             "task_pass_rate_comparison": {
                 "a1_strictly_better": rate_a1_wins,
                 "a0_strictly_better": rate_a0_wins,
                 "tied": rate_ties,
                 "sign_test_p_value_two_sided": round(rate_sign_p_two, 6),
+                "sign_test_p_value_one_sided_a1_gt_a0": round(rate_sign_p_one, 6),
             },
         }
     )
 
     # 2. Per-repetition breakdown (independent single-rep paired tests)
-    a0_by_rep_task: Dict[Tuple[int, str], Dict[str, Any]] = {}
-    a1_by_rep_task: Dict[Tuple[int, str], Dict[str, Any]] = {}
-    reps_a0: set[int] = set()
-    reps_a1: set[int] = set()
-    for r in a0_records:
-        if r.get("task_id"):
-            rep = _rep_val(r)
-            reps_a0.add(rep)
-            a0_by_rep_task[(rep, str(r["task_id"]))] = r
-    for r in a1_records:
-        if r.get("task_id"):
-            rep = _rep_val(r)
-            reps_a1.add(rep)
-            a1_by_rep_task[(rep, str(r["task_id"]))] = r
-
-    common_reps = sorted(reps_a0 & reps_a1)
     by_repetition: List[Dict[str, Any]] = []
-    for rep in common_reps:
-        rep_tasks = sorted(
-            {tid for (r_id, tid) in a0_by_rep_task if r_id == rep}
-            & {tid for (r_id, tid) in a1_by_rep_task if r_id == rep}
-        )
+    for rep in sorted(matched_tasks_by_rep):
+        rep_tasks = sorted(matched_tasks_by_rep[rep])
         r11 = r01 = r10 = r00 = 0
         for tid in rep_tasks:
             ok0 = _is_passed(a0_by_rep_task[(rep, tid)])
@@ -423,7 +430,6 @@ def compute_paired_mcnemar_suite(
         by_repetition.append(rep_entry)
 
     # 3. Secondary descriptive pooled (rep, task_id) pairs with explicit caveat
-    common_pairs = sorted(set(a0_by_rep_task) & set(a1_by_rep_task))
     p11 = p01 = p10 = p00 = 0
     for key in common_pairs:
         ok0 = _is_passed(a0_by_rep_task[key])
@@ -461,17 +467,14 @@ def bootstrap_task_delta_ci(
     n_resamples: int = 2000,
     seed: int = 2026,
 ) -> Dict[str, Any]:
-    """Deterministic task-level cluster bootstrap 95% CI for ``Acc(A1) - Acc(A0)``."""
-    a0_by_task: Dict[str, List[float]] = defaultdict(list)
-    a1_by_task: Dict[str, List[float]] = defaultdict(list)
-    for r in a0_records:
-        if r.get("task_id"):
-            a0_by_task[str(r["task_id"])].append(_score_val(r))
-    for r in a1_records:
-        if r.get("task_id"):
-            a1_by_task[str(r["task_id"])].append(_score_val(r))
+    """Deterministic task-level cluster bootstrap 95% CI for ``Acc(A1) - Acc(A0)`` over matched pairs."""
+    a0_by_rep_task = _index_by_rep_task(a0_records)
+    a1_by_rep_task = _index_by_rep_task(a1_records)
+    matched_reps_by_task: Dict[str, List[int]] = defaultdict(list)
+    for rep, tid in sorted(set(a0_by_rep_task) & set(a1_by_rep_task)):
+        matched_reps_by_task[tid].append(rep)
 
-    common_tasks = sorted(set(a0_by_task) & set(a1_by_task))
+    common_tasks = sorted(matched_reps_by_task)
     if not common_tasks:
         return {
             "observed_delta": None,
@@ -483,7 +486,11 @@ def bootstrap_task_delta_ci(
         }
 
     task_diffs = [
-        (sum(a1_by_task[tid]) / len(a1_by_task[tid])) - (sum(a0_by_task[tid]) / len(a0_by_task[tid]))
+        sum(
+            _score_val(a1_by_rep_task[(rep, tid)]) - _score_val(a0_by_rep_task[(rep, tid)])
+            for rep in matched_reps_by_task[tid]
+        )
+        / len(matched_reps_by_task[tid])
         for tid in common_tasks
     ]
     n_tasks = len(task_diffs)
@@ -822,10 +829,14 @@ def render_markdown_report(summary: Dict[str, Any]) -> str:
 
     if h1.get("status") in ("PASS", "FAIL"):
         ci = h1["bootstrap_95_ci"]
+        if ci.get("ci_95_low") is not None and ci.get("ci_95_high") is not None:
+            ci_str = f"`[{ci['ci_95_low']*100:+.2f}, {ci['ci_95_high']*100:+.2f}] pp`"
+        else:
+            ci_str = "`N/A (0 paired tasks)`"
         h1_obs = (
             f"ΔAcc_core = `{h1['delta_pp']:+.2f} pp` "
             f"(`A0={_fmt_pct(h1['acc_core_a0'])}`, `A1={_fmt_pct(h1['acc_core_a1'])}`), "
-            f"Bootstrap 95% CI = `[{ci['ci_95_low']*100:+.2f}, {ci['ci_95_high']*100:+.2f}] pp`, "
+            f"Bootstrap 95% CI = {ci_str}, "
             f"Task-level McNemar `p={h1['mcnemar']['task_level']['p_value_two_sided']:.4f}`"
         )
     else:
@@ -896,8 +907,10 @@ def render_markdown_report(summary: Dict[str, Any]) -> str:
         ))
         _row("Mean Tokens / Task (total)", lambda d: f"{d['operational'].get('mean_total_tokens', 0):,.1f}")
         _row("Latency Median / P90 (s)", lambda d: (
-            f"{d['operational'].get('latency_median_seconds', 0):.2f} / "
-            f"{d['operational'].get('latency_p90_seconds', 0):.2f}"
+            f"{d['operational']['latency_median_seconds']:.2f} / {d['operational']['latency_p90_seconds']:.2f}"
+            if d["operational"].get("latency_median_seconds") is not None
+            and d["operational"].get("latency_p90_seconds") is not None
+            else "N/A"
         ))
         _row("Mean Tool Calls (base / MCP / total)", lambda d: (
             f"{d['operational'].get('mean_base_tool_calls', 0):.2f} / "

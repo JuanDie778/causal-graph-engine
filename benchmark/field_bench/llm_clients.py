@@ -50,6 +50,7 @@ __all__ = [
     "ToolCallRequest",
     "ToolDefinition",
     "create_llm_client",
+    "prepare_json_schema_for_gemini",
     "redact_secrets",
     "sanitize_json_schema_for_gemini",
 ]
@@ -397,6 +398,38 @@ def sanitize_json_schema_for_gemini(schema: Optional[Dict[str, Any]]) -> Dict[st
     return _clean(schema, is_root=True)
 
 
+def prepare_json_schema_for_gemini(schema: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Prepares a compact standard JSON Schema for Gemini v1beta ``parametersJsonSchema``.
+
+    Unlike legacy OpenAPI ``parameters`` (which rejects free-form ``object`` fields
+    without explicit ``properties`` and rejects ``additionalProperties``), Gemini
+    v1beta ``parametersJsonSchema`` natively accepts JSON Schema keywords such as
+    ``additionalProperties`` (critical for MCP dict arguments like ``cge_do.interventions``,
+    ``cge_solve.control_bounds``, and ``graph_data``), ``anyOf``, and ``$defs``/``$ref``.
+    """
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}
+
+    def _strip_bloat(node: Any) -> Any:
+        if isinstance(node, dict):
+            cleaned: Dict[str, Any] = {}
+            for k, v in node.items():
+                if k in ("title", "$schema", "$id"):
+                    continue
+                cleaned[k] = _strip_bloat(v)
+            return cleaned
+        if isinstance(node, list):
+            return [_strip_bloat(item) for item in node]
+        return node
+
+    out = _strip_bloat(copy.deepcopy(schema))
+    if not isinstance(out, dict):
+        return {"type": "object", "properties": {}}
+    if "type" not in out:
+        out["type"] = "object"
+    return out
+
+
 def _coerce_gemini_function_response_object(content: str) -> Dict[str, Any]:
     """Ensures Gemini functionResponse.response is always a JSON object."""
     text = content.strip()
@@ -431,6 +464,7 @@ class GeminiLLMClient(LLMClient):
         max_retries: int = 4,
         base_backoff: float = 1.0,
         thinking_budget: Optional[int] = None,
+        use_parameters_json_schema: bool = True,
         transport: Optional[httpx.BaseTransport] = None,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -445,6 +479,7 @@ class GeminiLLMClient(LLMClient):
         self._max_retries = max_retries
         self._base_backoff = base_backoff
         self._thinking_budget = thinking_budget
+        self._use_parameters_json_schema = bool(use_parameters_json_schema)
         self._sleep_fn = sleep_fn
         self._client = httpx.Client(timeout=timeout, transport=transport)
 
@@ -460,9 +495,14 @@ class GeminiLLMClient(LLMClient):
                 "name": tool.name,
                 "description": tool.description,
             }
-            sanitized = sanitize_json_schema_for_gemini(tool.parameters_schema)
-            if sanitized.get("properties"):
-                decl["parameters"] = sanitized
+            if self._use_parameters_json_schema:
+                prepared = prepare_json_schema_for_gemini(tool.parameters_schema)
+                if prepared.get("properties"):
+                    decl["parametersJsonSchema"] = prepared
+            else:
+                sanitized = sanitize_json_schema_for_gemini(tool.parameters_schema)
+                if sanitized.get("properties"):
+                    decl["parameters"] = sanitized
             declarations.append(decl)
         return [{"functionDeclarations": declarations}]
 
@@ -475,13 +515,19 @@ class GeminiLLMClient(LLMClient):
         # Track provider-supplied functionCall IDs from prior assistant turns
         provider_fc_ids: set[str] = set()
 
-        def _append_content(role: str, parts: List[Dict[str, Any]]) -> None:
+        def _is_fn_response_turn(turn: Dict[str, Any]) -> bool:
+            parts = turn.get("parts") or []
+            return bool(parts) and all(isinstance(p, dict) and "functionResponse" in p for p in parts)
+
+        def _append_content(role: str, parts: List[Dict[str, Any]], *, is_function_response: bool = False) -> None:
             if not parts:
                 return
             if contents and contents[-1]["role"] == role:
-                contents[-1]["parts"].extend(parts)
-            else:
-                contents.append({"role": role, "parts": list(parts)})
+                prev_is_fn = _is_fn_response_turn(contents[-1])
+                if role != "user" or prev_is_fn == is_function_response:
+                    contents[-1]["parts"].extend(parts)
+                    return
+            contents.append({"role": role, "parts": list(parts)})
 
         for msg in messages:
             if msg.role == "system":
@@ -490,7 +536,7 @@ class GeminiLLMClient(LLMClient):
                 continue
 
             if msg.role == "user":
-                _append_content("user", [{"text": msg.content}])
+                _append_content("user", [{"text": msg.content}], is_function_response=False)
                 continue
 
             if msg.role == "assistant":
@@ -514,6 +560,8 @@ class GeminiLLMClient(LLMClient):
                     for tc in msg.tool_calls:
                         fc_obj: Dict[str, Any] = {"name": tc.name, "args": dict(tc.arguments)}
                         raw_parts.append({"functionCall": fc_obj})
+                if not raw_parts:
+                    raw_parts = [{"text": "(empty)"}]
                 _append_content("model", raw_parts)
                 continue
 
@@ -524,7 +572,7 @@ class GeminiLLMClient(LLMClient):
                 }
                 if msg.tool_call_id and msg.tool_call_id in provider_fc_ids:
                     fn_resp["id"] = msg.tool_call_id
-                _append_content("user", [{"functionResponse": fn_resp}])
+                _append_content("user", [{"functionResponse": fn_resp}], is_function_response=True)
 
         system_instruction = {"parts": [{"text": "\n\n".join(system_chunks)}]} if system_chunks else None
         return system_instruction, contents
@@ -698,6 +746,8 @@ class OpenAICompatibleLLMClient(LLMClient):
                         entry["tool_calls"] = copy.deepcopy(raw_msg["tool_calls"])
                     if raw_msg.get("reasoning_content") is not None:
                         entry["reasoning_content"] = raw_msg["reasoning_content"]
+                    if raw_msg.get("reasoning_details") is not None:
+                        entry["reasoning_details"] = copy.deepcopy(raw_msg["reasoning_details"])
                     out.append(entry)
                 else:
                     entry = {"role": "assistant", "content": msg.content or None}
@@ -1000,14 +1050,23 @@ class AnthropicLLMClient(LLMClient):
             + int(usage_raw.get("cache_creation_input_tokens") or 0)
             + int(usage_raw.get("cache_read_input_tokens") or 0)
         )
-        output_tokens = int(usage_raw.get("output_tokens") or 0)
+        raw_output = int(usage_raw.get("output_tokens") or 0)
         thinking_tokens = int(usage_raw.get("thinking_tokens") or 0)
         raw_total = int(usage_raw.get("total_tokens") or 0)
+        if thinking_tokens > 0 and raw_total > 0 and raw_total >= input_tokens + raw_output + thinking_tokens:
+            output_tokens = raw_output
+            total_tokens = raw_total
+        elif thinking_tokens > 0 and raw_output >= thinking_tokens and (raw_total == 0 or raw_total <= input_tokens + raw_output):
+            output_tokens = raw_output - thinking_tokens
+            total_tokens = max(raw_total, input_tokens + raw_output)
+        else:
+            output_tokens = raw_output
+            total_tokens = max(raw_total, input_tokens + output_tokens + thinking_tokens)
         usage = LLMUsage(
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             thinking_tokens=thinking_tokens,
-            total_tokens=max(raw_total, input_tokens + output_tokens + thinking_tokens),
+            total_tokens=total_tokens,
         )
         return LLMResponse(
             text="\n".join(texts).strip(),

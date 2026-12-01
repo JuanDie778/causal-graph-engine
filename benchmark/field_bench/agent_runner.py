@@ -29,6 +29,7 @@ import copy
 import datetime
 import io
 import json
+import math
 import subprocess
 import sys
 import time
@@ -49,7 +50,6 @@ from benchmark.field_bench.corpus_registry import FROZEN_CORPUS_BY_ID, FrozenRep
 from benchmark.field_bench.e2_report import (  # noqa: E402
     DEFAULT_E1_COVERAGE_PATH,
     generate_e2_report,
-    load_traces_jsonl,
     record_total_tokens,
 )
 from benchmark.field_bench.field_grader import (  # noqa: E402
@@ -246,10 +246,28 @@ def _extract_balanced_json_objects(text: str) -> List[str]:
     return objects
 
 
+def _reject_non_finite_json(token: str) -> Any:
+    raise ValueError(f"Non-RFC-8259 JSON constant rejected: {token!r}")
+
+
+def _strict_json_loads(raw: str) -> Any:
+    return json.loads(raw, parse_constant=_reject_non_finite_json)
+
+
+def _sanitize_json_strict(value: Any) -> Any:
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(k): _sanitize_json_strict(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_strict(v) for v in value]
+    return value
+
+
 def _try_parse_envelope_dict(candidate: Any, fallback_raw: str) -> Optional[ParsedAgentEnvelope]:
     if not isinstance(candidate, dict):
         return None
-    if "parsed_output" not in candidate:
+    if "parsed_output" not in candidate or candidate["parsed_output"] is None:
         return None
 
     raw_ans = candidate.get("raw_answer")
@@ -284,7 +302,7 @@ def parse_agent_final_response(text: str) -> ParsedAgentEnvelope:
 
     # 1. Direct JSON object
     try:
-        direct = json.loads(stripped)
+        direct = _strict_json_loads(stripped)
         env = _try_parse_envelope_dict(direct, stripped)
         if env is not None:
             return env
@@ -309,7 +327,7 @@ def parse_agent_final_response(text: str) -> ParsedAgentEnvelope:
 
     for block in reversed(fenced_blocks):
         try:
-            loaded = json.loads(block)
+            loaded = _strict_json_loads(block)
             env = _try_parse_envelope_dict(loaded, stripped)
             if env is not None:
                 return env
@@ -320,7 +338,7 @@ def parse_agent_final_response(text: str) -> ParsedAgentEnvelope:
     balanced = _extract_balanced_json_objects(stripped)
     for snippet in reversed(balanced):
         try:
-            loaded = json.loads(snippet)
+            loaded = _strict_json_loads(snippet)
             env = _try_parse_envelope_dict(loaded, stripped)
             if env is not None:
                 return env
@@ -425,19 +443,47 @@ def _count_thought_signatures(provider_payload: Optional[Dict[str, Any]]) -> int
     return 0
 
 
+_RETRYABLE_RESUME_REASONS: frozenset[str] = frozenset(
+    {
+        "global_token_budget_exceeded",
+        "llm_error",
+    }
+)
+
+
 def _prepare_resume_state(
     traces_path: Path,
     scheduled_sessions: Dict[Tuple[str, int, str], List[str]],
 ) -> Tuple[set[Tuple[str, int, str]], int, int]:
-    """Identifies complete sessions for ``--resume`` and strips incomplete partial sessions cleanly.
+    """Identifies complete sessions for ``--resume`` and strips incomplete/aborted records cleanly.
+
+    Tolerates truncated trailing JSONL lines from sudden crashes and treats sessions
+    containing ``global_token_budget_exceeded`` or ``llm_error`` tasks as incomplete
+    so they are cleanly re-executed from Turn 1.
 
     Returns ``(completed_session_keys, resumed_total_tokens, discarded_incomplete_records)``.
     """
     if not traces_path.is_file():
         return set(), 0, 0
 
-    existing = load_traces_jsonl(traces_path)
-    if not existing:
+    existing: List[Dict[str, Any]] = []
+    malformed_lines = 0
+    with traces_path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            raw = line.strip()
+            if not raw:
+                continue
+            try:
+                obj = json.loads(raw)
+            except ValueError:
+                malformed_lines += 1
+                continue
+            if isinstance(obj, dict):
+                existing.append(obj)
+            else:
+                malformed_lines += 1
+
+    if not existing and malformed_lines == 0:
         return set(), 0, 0
 
     grouped_existing: Dict[Tuple[str, int, str], List[Dict[str, Any]]] = defaultdict(list)
@@ -459,7 +505,7 @@ def _prepare_resume_state(
         found_tids = {
             str(r.get("task_id", ""))
             for r in recs
-            if str(r.get("stopped_reason", "")) != "global_token_budget_exceeded"
+            if str(r.get("stopped_reason", "")) not in _RETRYABLE_RESUME_REASONS
         }
         if all(tid in found_tids for tid in expected_tids):
             completed_keys.add(key)
@@ -467,7 +513,7 @@ def _prepare_resume_state(
             incomplete_scheduled_keys.add(key)
 
     kept_records: List[Dict[str, Any]] = []
-    discarded_count = 0
+    discarded_count = malformed_lines
     seen_completed_task_keys: set[Tuple[str, int, str, str]] = set()
 
     for rec in existing:
@@ -477,6 +523,9 @@ def _prepare_resume_state(
             str(rec.get("session_id") or ""),
         )
         if skey in incomplete_scheduled_keys:
+            discarded_count += 1
+            continue
+        if str(rec.get("stopped_reason", "")) in _RETRYABLE_RESUME_REASONS:
             discarded_count += 1
             continue
         tkey = (*skey, str(rec.get("task_id") or ""))
@@ -490,7 +539,7 @@ def _prepare_resume_state(
         tmp_path = traces_path.with_suffix(".jsonl.tmp")
         with tmp_path.open("w", encoding="utf-8") as fh:
             for rec in kept_records:
-                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                fh.write(json.dumps(_sanitize_json_strict(rec), ensure_ascii=False, allow_nan=False) + "\n")
         tmp_path.replace(traces_path)
 
     resumed_tokens = sum(record_total_tokens(r) for r in kept_records)
@@ -622,24 +671,26 @@ def _run_single_task_in_session(
         thought_signatures_seen += _count_thought_signatures(llm_resp.provider_payload)
         mem_peak = max(mem_peak, _measure_memory_bytes())
 
-        # Preserve raw provider_payload (including Gemini 2.5/3 thoughtSignature parts) verbatim in history
-        messages.append(
-            ChatMessage(
-                role="assistant",
-                content=llm_resp.text,
-                tool_calls=list(llm_resp.tool_calls),
-                provider_payload=(
-                    copy.deepcopy(llm_resp.provider_payload) if llm_resp.provider_payload is not None else None
-                ),
-            )
-        )
         if llm_resp.text:
             last_assistant_text = llm_resp.text
 
         if llm_resp.tool_calls:
             if tool_turns_used >= config.max_tool_turns:
+                # Do NOT append an unanswered tool_calls assistant message; doing so would
+                # cause HTTP 400 on Turn 2+ of multi-turn sessions across Gemini/OpenAI/Anthropic.
                 stopped_reason = "max_tool_turns_exceeded"
                 break
+            # Preserve raw provider_payload (including Gemini 2.5/3 thoughtSignature parts) verbatim in history
+            messages.append(
+                ChatMessage(
+                    role="assistant",
+                    content=llm_resp.text,
+                    tool_calls=list(llm_resp.tool_calls),
+                    provider_payload=(
+                        copy.deepcopy(llm_resp.provider_payload) if llm_resp.provider_payload is not None else None
+                    ),
+                )
+            )
             tool_turns_used += 1
             for tc in llm_resp.tool_calls:
                 t_call0 = time.perf_counter()
@@ -683,7 +734,24 @@ def _run_single_task_in_session(
                 mem_peak = max(mem_peak, _measure_memory_bytes())
             continue
 
-        # No tool calls -> attempt strict deterministic JSON envelope extraction
+        # No tool calls -> preserve raw provider_payload verbatim (fallback placeholder if completely empty)
+        has_provider_parts = (
+            isinstance(llm_resp.provider_payload, dict)
+            and bool(llm_resp.provider_payload.get("parts") or llm_resp.provider_payload.get("content"))
+        )
+        assistant_content = llm_resp.text if (llm_resp.text or has_provider_parts) else "[EMPTY_RESPONSE]"
+        messages.append(
+            ChatMessage(
+                role="assistant",
+                content=assistant_content,
+                tool_calls=[],
+                provider_payload=(
+                    copy.deepcopy(llm_resp.provider_payload) if llm_resp.provider_payload is not None else None
+                ),
+            )
+        )
+
+        # Attempt strict deterministic JSON envelope extraction
         parsed = parse_agent_final_response(llm_resp.text)
         if parsed.ok:
             final_envelope = parsed
@@ -703,6 +771,12 @@ def _run_single_task_in_session(
         final_envelope = parsed
         stopped_reason = "invalid_final_json"
         break
+
+    # Guarantee protocol-valid session tail before any subsequent Q8 turn in this session
+    if messages and messages[-1].role == "assistant" and messages[-1].tool_calls:
+        messages.pop()
+    if messages and messages[-1].role != "assistant":
+        messages.append(ChatMessage(role="assistant", content=f"[TASK_STOPPED: {stopped_reason}]"))
 
     # Mark global budget exhaustion if this task crossed the global cap on its final call
     if config.max_total_tokens is not None and (global_tokens_used + task_total_tokens) >= config.max_total_tokens:
@@ -793,34 +867,69 @@ def run_benchmark(
     llm_client: Optional[LLMClient] = None,
 ) -> Dict[str, Any]:
     """Executes Experiment E2 according to ``config`` and writes traces, manifest, and reports."""
-    norm_arms = tuple(a.upper() for a in config.arms)
+    if config.reps < 1:
+        raise ValueError(f"reps must be >= 1, got {config.reps}")
+    if config.max_tool_turns < 0:
+        raise ValueError(f"max_tool_turns must be >= 0, got {config.max_tool_turns}")
+    if config.max_tokens_per_task <= 0:
+        raise ValueError(f"max_tokens_per_task must be > 0, got {config.max_tokens_per_task}")
+    if config.max_output_tokens <= 0:
+        raise ValueError(f"max_output_tokens must be > 0, got {config.max_output_tokens}")
+    if config.tool_timeout <= 0 or config.mcp_timeout <= 0:
+        raise ValueError("tool_timeout and mcp_timeout must be > 0.")
+
+    effective_max_total_tokens = config.max_total_tokens
+    if config.dry_run and effective_max_total_tokens is None:
+        effective_max_total_tokens = DRY_RUN_MAX_TOTAL_TOKENS
+    if effective_max_total_tokens is not None and effective_max_total_tokens <= 0:
+        raise ValueError(f"max_total_tokens must be > 0, got {effective_max_total_tokens}")
+
+    effective_config = copy.copy(config)
+    effective_config.max_total_tokens = effective_max_total_tokens
+
+    norm_arms = tuple(a.upper() for a in effective_config.arms)
+    if not norm_arms:
+        raise ValueError("At least one experimental arm (A0, A1, or A2) must be specified.")
     for arm in norm_arms:
         if arm not in ("A0", "A1", "A2"):
             raise ValueError(f"Unsupported arm {arm!r}. Expected A0, A1, or A2.")
-        if arm == "A2" and config.governed_overlays_dir is None:
+        if arm == "A2" and effective_config.governed_overlays_dir is None:
             raise ValueError("Arm A2 requires governed_overlays_dir (--governed-overlays-dir).")
 
-    gate_info = _enforce_live_sealed_freeze_gate(config)
+    gate_info = _enforce_live_sealed_freeze_gate(effective_config)
 
-    effective_task_ids = config.task_ids
-    if config.dry_run and effective_task_ids is None:
+    effective_task_ids = effective_config.task_ids
+    if effective_config.dry_run and effective_task_ids is None:
         effective_task_ids = DRY_RUN_TASK_IDS
 
-    tasks = load_selected_tasks(config.tasks_dir, split=config.split, task_ids=effective_task_ids)
+    tasks = load_selected_tasks(effective_config.tasks_dir, split=effective_config.split, task_ids=effective_task_ids)
     if not tasks:
-        raise ValueError(f"No tasks selected for split={config.split!r}, task_ids={effective_task_ids!r}.")
+        raise ValueError(f"No tasks selected for split={effective_config.split!r}, task_ids={effective_task_ids!r}.")
 
     sessions = group_tasks_into_sessions(tasks)
 
     ts_slug = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
-    run_id = config.run_id or f"e2_{config.provider.lower()}_{config.split}_{ts_slug}"
-    output_dir = Path(config.output_dir) if config.output_dir is not None else (DEFAULT_RESULTS_ROOT / run_id)
+    default_run_id = f"e2_{effective_config.provider.lower()}_{effective_config.split}_{ts_slug}"
+    output_dir = (
+        Path(effective_config.output_dir)
+        if effective_config.output_dir is not None
+        else (DEFAULT_RESULTS_ROOT / (effective_config.run_id or default_run_id))
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
     traces_path = output_dir / "traces.jsonl"
     manifest_path = output_dir / "run_manifest.json"
 
+    prior_manifest: Dict[str, Any] = {}
+    if effective_config.resume and manifest_path.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            loaded_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_manifest, dict):
+                prior_manifest = loaded_manifest
+
+    run_id = effective_config.run_id or str(prior_manifest.get("run_id") or default_run_id)
+
     scheduled_sessions: Dict[Tuple[str, int, str], List[str]] = {}
-    for rep in range(1, config.reps + 1):
+    for rep in range(1, effective_config.reps + 1):
         for arm in norm_arms:
             for sid, _repo_id, sess_tasks in sessions:
                 scheduled_sessions[(arm, rep, sid)] = [t.task_id for t in sess_tasks]
@@ -828,20 +937,26 @@ def run_benchmark(
     completed_sessions: set[Tuple[str, int, str]] = set()
     global_tokens_used = 0
     discarded_partial = 0
-    if config.resume and traces_path.is_file():
+    if effective_config.resume and traces_path.is_file():
         completed_sessions, global_tokens_used, discarded_partial = _prepare_resume_state(
             traces_path, scheduled_sessions
         )
-    elif not config.resume and traces_path.is_file():
+    elif not effective_config.resume and traces_path.is_file():
         traces_path.unlink()
 
     owns_client = llm_client is None
     client = llm_client or create_llm_client(
-        config.provider,
-        model=config.model,
-        base_url=config.base_url,
-        thinking_budget=config.thinking_budget,
+        effective_config.provider,
+        model=effective_config.model,
+        base_url=effective_config.base_url,
+        thinking_budget=effective_config.thinking_budget,
     )
+
+    discovered_mcp_by_arm: Dict[str, List[str]] = {}
+    if isinstance(prior_manifest.get("discovered_mcp_tools_by_arm"), dict):
+        for k, v in prior_manifest["discovered_mcp_tools_by_arm"].items():
+            if isinstance(v, list):
+                discovered_mcp_by_arm[str(k)] = [str(item) for item in v]
 
     manifest: Dict[str, Any] = {
         "schema_version": "1.0",
@@ -849,41 +964,45 @@ def run_benchmark(
         "timestamp_utc": datetime.datetime.now(datetime.UTC).isoformat(),
         "provider": client.provider,
         "model": client.model,
-        "split": config.split,
+        "split": effective_config.split,
         "arms": list(norm_arms),
-        "reps": config.reps,
-        "dry_run": config.dry_run,
+        "reps": effective_config.reps,
+        "dry_run": effective_config.dry_run,
         "task_ids": [t.task_id for t in tasks],
         "session_count_per_arm_rep": len(sessions),
-        "temperature": config.temperature,
-        "max_output_tokens": config.max_output_tokens,
-        "max_tool_turns": config.max_tool_turns,
-        "max_tokens_per_task": config.max_tokens_per_task,
-        "max_total_tokens": config.max_total_tokens,
-        "tool_timeout": config.tool_timeout,
-        "mcp_timeout": config.mcp_timeout,
-        "base_seed": config.base_seed,
-        "mcp_tools_filter": list(config.mcp_tools) if config.mcp_tools is not None else None,
-        "governed_overlays_dir": str(config.governed_overlays_dir) if config.governed_overlays_dir is not None else None,
-        "resume": config.resume,
+        "temperature": effective_config.temperature,
+        "max_output_tokens": effective_config.max_output_tokens,
+        "max_tool_turns": effective_config.max_tool_turns,
+        "max_tokens_per_task": effective_config.max_tokens_per_task,
+        "max_total_tokens": effective_config.max_total_tokens,
+        "tool_timeout": effective_config.tool_timeout,
+        "mcp_timeout": effective_config.mcp_timeout,
+        "base_seed": effective_config.base_seed,
+        "mcp_tools_filter": list(effective_config.mcp_tools) if effective_config.mcp_tools is not None else None,
+        "governed_overlays_dir": (
+            str(effective_config.governed_overlays_dir) if effective_config.governed_overlays_dir is not None else None
+        ),
+        "resume": effective_config.resume,
         "resumed_completed_sessions": len(completed_sessions),
         "resumed_discarded_partial_records": discarded_partial,
         "budget_exhausted": False,
         "total_tokens_consumed": global_tokens_used,
         "new_records_written": 0,
-        "discovered_mcp_tools_by_arm": {},
+        "discovered_mcp_tools_by_arm": dict(discovered_mcp_by_arm),
         **gate_info,
-        **{k: v for k, v in config.extra_metadata.items() if "key" not in k.lower() and "token" not in k.lower()},
+        **{k: v for k, v in effective_config.extra_metadata.items() if "key" not in k.lower() and "token" not in k.lower()},
     }
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    manifest_path.write_text(
+        json.dumps(_sanitize_json_strict(manifest), indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
 
     budget_exhausted = False
     new_records_written = 0
-    discovered_mcp_by_arm: Dict[str, List[str]] = {}
 
     try:
         with traces_path.open("a", encoding="utf-8") as trace_fh:
-            for rep in range(1, config.reps + 1):
+            for rep in range(1, effective_config.reps + 1):
                 if budget_exhausted:
                     break
                 for arm in norm_arms:
@@ -895,7 +1014,10 @@ def run_benchmark(
                         skey = (arm, rep, sid)
                         if skey in completed_sessions:
                             continue
-                        if config.max_total_tokens is not None and global_tokens_used >= config.max_total_tokens:
+                        if (
+                            effective_config.max_total_tokens is not None
+                            and global_tokens_used >= effective_config.max_total_tokens
+                        ):
                             budget_exhausted = True
                             break
 
@@ -903,11 +1025,11 @@ def run_benchmark(
                         with ArmSessionToolbox(
                             arm,
                             repo_spec,
-                            repos_root=config.repos_root,
-                            governed_overlays_dir=config.governed_overlays_dir,
-                            tool_timeout=config.tool_timeout,
-                            mcp_timeout=config.mcp_timeout,
-                            allowed_mcp_tools=config.mcp_tools,
+                            repos_root=effective_config.repos_root,
+                            governed_overlays_dir=effective_config.governed_overlays_dir,
+                            tool_timeout=effective_config.tool_timeout,
+                            mcp_timeout=effective_config.mcp_timeout,
+                            allowed_mcp_tools=effective_config.mcp_tools,
                         ) as toolbox:
                             tools = toolbox.get_tool_definitions()
                             if arm in ("A1", "A2") and toolbox.mcp_bridge is not None:
@@ -924,12 +1046,15 @@ def run_benchmark(
                                     tools=tools,
                                     toolbox=toolbox,
                                     llm_client=client,
-                                    config=config,
+                                    config=effective_config,
                                     global_tokens_used=global_tokens_used,
                                 )
                                 global_tokens_used += spent
                                 if rec is not None:
-                                    trace_fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                                    trace_fh.write(
+                                        json.dumps(_sanitize_json_strict(rec), ensure_ascii=False, allow_nan=False)
+                                        + "\n"
+                                    )
                                     trace_fh.flush()
                                     new_records_written += 1
                                 if hit_cap:
@@ -944,16 +1069,19 @@ def run_benchmark(
     manifest["new_records_written"] = new_records_written
     manifest["discovered_mcp_tools_by_arm"] = discovered_mcp_by_arm
     manifest["completed_at_utc"] = datetime.datetime.now(datetime.UTC).isoformat()
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    manifest_path.write_text(
+        json.dumps(_sanitize_json_strict(manifest), indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
 
     summary: Optional[Dict[str, Any]] = None
     summary_json_path: Optional[Path] = None
     summary_md_path: Optional[Path] = None
-    if config.run_report and traces_path.is_file():
+    if effective_config.run_report and traces_path.is_file():
         summary, summary_json_path, summary_md_path = generate_e2_report(
             traces_path,
             manifest_path=manifest_path,
-            e1_coverage_path=config.e1_coverage_path,
+            e1_coverage_path=effective_config.e1_coverage_path,
             output_dir=output_dir,
         )
 

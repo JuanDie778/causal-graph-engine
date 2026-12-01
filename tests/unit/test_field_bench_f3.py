@@ -72,6 +72,7 @@ from benchmark.field_bench.llm_clients import (
     ScriptedMockLLMClient,
     ToolCallRequest,
     ToolDefinition,
+    prepare_json_schema_for_gemini,
     sanitize_json_schema_for_gemini,
 )
 from benchmark.field_bench.sandbox import (
@@ -81,6 +82,7 @@ from benchmark.field_bench.sandbox import (
     BaseCodeToolbox,
     IsolatedRepoWorkspace,
     SandboxSecurityError,
+    _truncate_json_payload,
     build_sanitized_env,
     resolve_jailed_mcp_source_path,
     resolve_workspace_path,
@@ -1148,6 +1150,339 @@ def test_live_sealed_freeze_gate_blocks_dirty_tree(monkeypatch: pytest.MonkeyPat
 
 
 # =============================================================================
+# 6b. ADVERSARIAL REGRESSION TESTS (ISOLATION, WIRE PROTOCOL, RESUME, STATS)
+# =============================================================================
+
+
+def test_run_python_blocks_cge_and_benchmark_even_if_repo_root_added_to_sys_path(tmp_path: Path) -> None:
+    """Guarantees A0 isolation even in CI environments with `pip install -e .[dev]`."""
+    spec = FROZEN_CORPUS_BY_ID["amortization"]
+    with IsolatedRepoWorkspace(spec, arm="A0", temp_base_dir=tmp_path) as ws:
+        assert ws.workspace_root is not None
+        tb = BaseCodeToolbox(ws.workspace_root, spec, scratch_dir=ws.scratch_dir, tool_timeout=5.0)
+        # Actively attempt to add REPO_ROOT to sys.path (simulating editable site-packages hook)
+        code = (
+            "import json, sys\n"
+            f"sys.path.insert(0, {str(REPO_ROOT.resolve())!r})\n"
+            "results = {}\n"
+            "for mod in ('cge', 'cge.mcp', 'benchmark', 'benchmark.field_bench'):\n"
+            "    try:\n"
+            "        __import__(mod)\n"
+            "        results[mod] = 'IMPORTED'\n"
+            "    except ModuleNotFoundError:\n"
+            "        results[mod] = 'BLOCKED'\n"
+            "from amortization.amount import calculate_amortization_amount\n"
+            "results['amort_ok'] = round(calculate_amortization_amount(120000.0, 0.0, 24), 2) == 5000.0\n"
+            "print(json.dumps(results))\n"
+        )
+        res = tb.run_python(code)
+        assert res["status"] == "OK", res
+        data = json.loads(res["stdout"].strip())
+        assert data == {
+            "cge": "BLOCKED",
+            "cge.mcp": "BLOCKED",
+            "benchmark": "BLOCKED",
+            "benchmark.field_bench": "BLOCKED",
+            "amort_ok": True,
+        }
+
+
+def test_base_toolbox_null_optional_args_long_line_and_strict_truncation(tmp_path: Path) -> None:
+    spec = FROZEN_CORPUS_BY_ID["amortization"]
+    with IsolatedRepoWorkspace(spec, arm="A0", temp_base_dir=tmp_path) as ws:
+        assert ws.workspace_root is not None
+        tb = BaseCodeToolbox(ws.workspace_root, spec, scratch_dir=ws.scratch_dir)
+
+        # Explicit null optional arguments emitted by LLMs must default cleanly or fail with INVALID_ARGUMENTS
+        res_ls = tb.execute_tool("list_dir", {"path": None})
+        assert res_ls["status"] == "OK" and res_ls["path"] == "."
+
+        res_rd = tb.execute_tool("read_file", {"path": "README.md", "start_line": None, "end_line": None})
+        assert res_rd["status"] == "OK" and res_rd["start_line"] == 1
+
+        res_rd_null_path = tb.execute_tool("read_file", {"path": None})
+        assert res_rd_null_path["status"] == "ERROR" and res_rd_null_path["error_code"] == "INVALID_ARGUMENTS"
+
+        res_py_null = tb.execute_tool("run_python", {"code": None})
+        assert res_py_null["status"] == "ERROR" and res_py_null["error_code"] == "INVALID_ARGUMENTS"
+
+        # Single line exceeding MAX_READ_CHARS returns truncated prefix instead of empty string
+        long_file = ws.workspace_root / "minified.txt"
+        long_file.write_text("x" * (tb.MAX_READ_CHARS + 5000), encoding="utf-8")
+        res_long = tb.read_file("minified.txt", start_line=1, end_line=5)
+        assert res_long["status"] == "OK"
+        assert res_long["truncated"] is True
+        assert len(res_long["content"]) == tb.MAX_READ_CHARS
+
+    # _truncate_json_payload strictly obeys max_chars even with heavy JSON quote escaping & sanitizes NaN
+    quote_heavy = {"status": "OK", "rows": [{"k": "v"} for _ in range(3000)]}
+    for limit in (512, 4000, 16_000):
+        truncated = _truncate_json_payload(quote_heavy, limit)
+        assert len(truncated) <= limit
+        parsed = json.loads(truncated)
+        assert parsed["truncated"] is True
+
+    nan_out = _truncate_json_payload({"status": "OK", "val": float("nan"), "inf": float("inf")}, 4000)
+    assert "NaN" not in nan_out and "Infinity" not in nan_out
+    assert json.loads(nan_out) == {"status": "OK", "val": None, "inf": None}
+
+
+def test_gemini_parameters_json_schema_and_empty_turn_wire_safety() -> None:
+    """Gemini v1beta uses parametersJsonSchema preserving additionalProperties for all 5 real MCP tools."""
+    from cge.mcp.server import create_mcp_server
+
+    srv = create_mcp_server(allow_auto_discovery=False)
+
+    async def _get_tool_defs() -> List[ToolDefinition]:
+        async with create_connected_server_and_client_session(srv) as sess:
+            r = await sess.list_tools()
+            return [ToolDefinition(t.name, t.description or "", dict(t.inputSchema)) for t in r.tools]
+
+    mcp_tools = anyio.run(_get_tool_defs)
+    gc = GeminiLLMClient(api_key="AIzaFakeKey12345678901234567890")
+    serialized = gc._serialize_tools(mcp_tools)
+    decls = {d["name"]: d for d in serialized[0]["functionDeclarations"]}
+    assert set(decls) == {"cge_trace", "cge_do", "cge_solve", "cge_prove", "cge_audit_regimes"}
+
+    # Default mode uses parametersJsonSchema (preserving additionalProperties for Dict[...] args, stripping title)
+    cge_do_schema = decls["cge_do"]["parametersJsonSchema"]
+    assert "parameters" not in decls["cge_do"]
+    assert "title" not in cge_do_schema
+    assert "additionalProperties" in cge_do_schema["properties"]["interventions"]
+    assert prepare_json_schema_for_gemini(None) == {"type": "object", "properties": {}}
+
+    # Empty assistant turn + functionResponse never illegally merge text into functionResponse turn
+    msgs = [
+        ChatMessage(role="user", content="turn 1"),
+        ChatMessage(role="assistant", content="", tool_calls=[ToolCallRequest("c1", "list_dir", {"path": "."})]),
+        ChatMessage(role="tool", content='{"status":"OK"}', tool_call_id="c1", tool_name="list_dir"),
+        ChatMessage(role="assistant", content="", provider_payload={"provider": "gemini", "parts": []}),
+        ChatMessage(role="user", content=FORMAT_REPAIR_PROMPT),
+    ]
+    _, contents = gc._serialize_messages(msgs)
+    assert [c["role"] for c in contents] == ["user", "model", "user", "model", "user"]
+    assert "functionResponse" in contents[2]["parts"][0]
+    assert contents[3]["parts"] == [{"text": "(empty)"}]
+    assert contents[4]["parts"] == [{"text": FORMAT_REPAIR_PROMPT}]
+    gc.close()
+
+    # Anthropic embedded thinking_tokens is NOT double-counted; OpenAI reasoning_details is preserved
+    def _ant_think_handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "ok"}],
+                "usage": {"input_tokens": 100, "output_tokens": 500, "thinking_tokens": 300, "total_tokens": 600},
+            },
+        )
+
+    ant = AnthropicLLMClient(api_key="sk-ant-test-1234567890", transport=httpx.MockTransport(_ant_think_handler))
+    r_ant = ant.complete([ChatMessage(role="user", content="hi")], [])
+    assert r_ant.usage.input_tokens == 100
+    assert r_ant.usage.thinking_tokens == 300
+    assert r_ant.usage.output_tokens == 200
+    assert r_ant.usage.total_tokens == 600
+    ant.close()
+
+    oai = OpenAICompatibleLLMClient(api_key="sk-oai-test-1234567890")
+    oai_msgs = oai._serialize_messages(
+        [
+            ChatMessage(
+                role="assistant",
+                content="hi",
+                provider_payload={
+                    "provider": "openai",
+                    "message": {
+                        "role": "assistant",
+                        "content": "hi",
+                        "reasoning_details": [{"type": "reasoning.encrypted", "data": "sig_xyz"}],
+                    },
+                },
+            )
+        ]
+    )
+    assert oai_msgs[0]["reasoning_details"][0]["data"] == "sig_xyz"
+    oai.close()
+
+
+def test_multiturn_session_remains_protocol_valid_after_max_tool_turns_and_budget_cap(tmp_path: Path) -> None:
+    """Turn 1 hitting max_tool_turns_exceeded or task_token_budget_exceeded never corrupts Turn 2 wire format."""
+    captured_turn2_msgs: List[List[ChatMessage]] = []
+
+    def _handler_max_turns(messages: Any, tools: Any, ctx: Dict[str, Any]) -> LLMResponse:
+        del tools
+        if ctx["task_id"] == "STOCK_Q2_PUB":
+            return LLMResponse(
+                tool_calls=[ToolCallRequest(call_id="fc_1", name="list_dir", arguments={"path": "."})],
+                usage=LLMUsage(input_tokens=20, output_tokens=10, thinking_tokens=5),
+                provider_payload={
+                    "provider": "gemini",
+                    "parts": [
+                        {
+                            "functionCall": {"id": "fc_1", "name": "list_dir", "args": {"path": "."}},
+                            "thoughtSignature": "sig_fc_1",
+                        }
+                    ],
+                },
+            )
+        captured_turn2_msgs.append(list(messages))
+        return LLMResponse(
+            text=json.dumps({"raw_answer": "ok", "parsed_output": {"primary_value": 451.428571}, "confidence_claim": "CERTAIN"}),
+            usage=LLMUsage(input_tokens=20, output_tokens=10),
+        )
+
+    cfg = RunnerConfig(
+        provider="mock",
+        split="public",
+        arms=("A0",),
+        reps=1,
+        task_ids=("STOCK_Q2_PUB", "STOCK_Q4_PUB"),
+        max_tool_turns=1,
+        output_dir=tmp_path / "mt_max_turns",
+        run_report=False,
+    )
+    res = run_benchmark(cfg, llm_client=ScriptedMockLLMClient(handler=_handler_max_turns))
+    traces = e2_report.load_traces_jsonl(res["traces_path"])
+    assert traces[0]["stopped_reason"] == "max_tool_turns_exceeded"
+    assert traces[1]["status"] == "PASSED"
+
+    m2 = captured_turn2_msgs[0]
+    # Verify NO unanswered assistant tool_calls AND strict assistant closure before Turn 2 user prompt!
+    assert m2[-1].role == "user"
+    assert m2[-2].role == "assistant" and not m2[-2].tool_calls
+
+    gc = GeminiLLMClient(api_key="AIzaFakeKey12345678901234567890")
+    _, g_contents = gc._serialize_messages(m2)
+    assert [c["role"] for c in g_contents] == ["user", "model", "user", "model", "user"]
+    assert "functionCall" in g_contents[1]["parts"][0]
+    assert "functionResponse" in g_contents[2]["parts"][0]
+    assert "text" in g_contents[3]["parts"][0]
+    assert "text" in g_contents[4]["parts"][0]
+    gc.close()
+
+    oai = OpenAICompatibleLLMClient(api_key="sk-oai-test-1234567890")
+    o_msgs = oai._serialize_messages(m2)
+    assert [m["role"] for m in o_msgs] == ["system", "user", "assistant", "tool", "assistant", "user"]
+    oai.close()
+
+    ant = AnthropicLLMClient(api_key="sk-ant-test-1234567890")
+    _, a_msgs = ant._serialize_messages(m2)
+    assert [m["role"] for m in a_msgs] == ["user", "assistant", "user", "assistant", "user"]
+    ant.close()
+
+
+def test_programmatic_dry_run_cap_strict_json_parse_and_resume_llm_error_recovery(tmp_path: Path) -> None:
+    # 1. Invalid RunnerConfig bounds fail fast
+    with pytest.raises(ValueError, match="reps"):
+        run_benchmark(RunnerConfig(reps=0, output_dir=tmp_path / "bad_reps"), llm_client=ScriptedMockLLMClient())
+
+    # 2. Strict JSON parser rejects NaN and treats parsed_output: null as repairable invalid envelope
+    assert parse_agent_final_response('{"raw_answer":"x","parsed_output":{"v": NaN},"confidence_claim":"CERTAIN"}').ok is False
+    assert parse_agent_final_response('{"raw_answer":"x","parsed_output": null,"confidence_claim":"CERTAIN"}').ok is False
+
+    # 3. Programmatic dry_run=True enforces DRY_RUN_MAX_TOTAL_TOKENS (250_000)
+    out_dry = tmp_path / "prog_dry"
+    r_dry = run_benchmark(
+        RunnerConfig(provider="mock", dry_run=True, arms=("A0",), output_dir=out_dry, run_report=False),
+        llm_client=ScriptedMockLLMClient(
+            handler=lambda _m, _t, _c: LLMResponse(
+                text=json.dumps({"raw_answer": "ok", "parsed_output": {"primary_value": 1.0}, "confidence_claim": "LOW_CONFIDENCE"}),
+                usage=LLMUsage(10, 10),
+            )
+        ),
+    )
+    assert r_dry["manifest"]["max_total_tokens"] == 250_000
+
+    # 4. --resume retries llm_error sessions, cleans corrupt trailing JSONL line, and preserves manifest MCP metadata
+    out_res = tmp_path / "resume_llm_err"
+    attempt = 0
+
+    def _flaky_handler(_m: Any, _t: Any, _c: Dict[str, Any]) -> LLMResponse:
+        nonlocal attempt
+        attempt += 1
+        if attempt == 1:
+            raise LLMRateLimitError("simulated transient 429")
+        return LLMResponse(
+            text=json.dumps(
+                {
+                    "raw_answer": "recovered",
+                    "parsed_output": {"primary_value": 20467.285193, "dP": 20467.285193},
+                    "confidence_claim": "CERTAIN",
+                }
+            ),
+            usage=LLMUsage(100, 40, 20),
+        )
+
+    cfg_base = RunnerConfig(
+        provider="mock",
+        split="public",
+        arms=("A0",),
+        reps=1,
+        task_ids=("FLUIDS_Q4_PUB",),
+        output_dir=out_res,
+        run_report=False,
+    )
+    r1 = run_benchmark(cfg_base, llm_client=ScriptedMockLLMClient(handler=_flaky_handler))
+    t1 = e2_report.load_traces_jsonl(r1["traces_path"])
+    assert len(t1) == 1 and t1[0]["stopped_reason"] == "llm_error"
+
+    # Inject a simulated crash-truncated trailing JSONL line & seed prior discovered_mcp_tools_by_arm
+    with r1["traces_path"].open("a", encoding="utf-8") as fh:
+        fh.write('{"truncated_crash_line": true')
+    prior_m = json.loads(r1["manifest_path"].read_text(encoding="utf-8"))
+    prior_m["discovered_mcp_tools_by_arm"] = {"A1": ["cge_trace", "cge_do"]}
+    r1["manifest_path"].write_text(json.dumps(prior_m, indent=2), encoding="utf-8")
+
+    cfg_resume = RunnerConfig(
+        provider="mock",
+        split="public",
+        arms=("A0",),
+        reps=1,
+        task_ids=("FLUIDS_Q4_PUB",),
+        output_dir=out_res,
+        resume=True,
+        run_report=False,
+    )
+    r2 = run_benchmark(cfg_resume, llm_client=ScriptedMockLLMClient(handler=_flaky_handler))
+    assert r2["manifest"]["resumed_discarded_partial_records"] == 2  # 1 llm_error + 1 corrupt line
+    assert r2["manifest"]["discovered_mcp_tools_by_arm"] == {"A1": ["cge_trace", "cge_do"]}
+    assert r2["manifest"]["run_id"] == prior_m["run_id"]
+    t2 = e2_report.load_traces_jsonl(r2["traces_path"])
+    assert len(t2) == 1 and t2[0]["status"] == "PASSED"
+
+
+def test_e2_report_disjoint_tasks_and_unbalanced_reps_strict_pairing() -> None:
+    # 1. Disjoint core tasks must NOT crash render_markdown_report
+    disjoint = build_e2_summary(
+        [
+            _make_trace(arm="A0", rep=1, task_id="T1", qtype="Q2", passed=True),
+            _make_trace(arm="A1", rep=1, task_id="T2", qtype="Q2", passed=True),
+        ],
+        e1_coverage_path=None,
+    )
+    assert disjoint["hypotheses"]["H1"]["bootstrap_95_ci"]["ci_95_low"] is None
+    md = e2_report.render_markdown_report(disjoint)
+    assert "N/A (0 paired tasks)" in md
+    json.dumps(disjoint, allow_nan=False)
+
+    # 2. Unbalanced reps: A0 has reps 1,2,3 (F,P,P), A1 has only rep 1 (P) -> paired stats use ONLY matched rep 1!
+    a0 = [
+        _make_trace(arm="A0", rep=1, task_id="T1", qtype="Q2", passed=False),
+        _make_trace(arm="A0", rep=2, task_id="T1", qtype="Q2", passed=True),
+        _make_trace(arm="A0", rep=3, task_id="T1", qtype="Q2", passed=True),
+    ]
+    a1 = [_make_trace(arm="A1", rep=1, task_id="T1", qtype="Q2", passed=True)]
+    suite = compute_paired_mcnemar_suite(a0, a1)
+    assert suite["task_level"]["a1_only_correct"] == 1
+    assert suite["task_level"]["both_correct"] == 0
+    assert suite["task_level"]["n_matched_reps_per_task_max"] == 1
+    assert suite["by_repetition"][0]["a1_only_correct"] == 1
+    boot = e2_report.bootstrap_task_delta_ci(a0, a1)
+    assert boot["observed_delta"] == 1.0
+
+
+# =============================================================================
 # 7. END-TO-END REAL MCP STDIO SUBPROCESS TEST (@pytest.mark.slow)
 # =============================================================================
 
@@ -1238,6 +1573,34 @@ def test_e2e_real_mcp_stdio_dry_run_mock_cli(tmp_path: Path) -> None:
         )
         assert cat == "mcp"
         assert res_escape["error_code"] == SECURITY_SANDBOX_VIOLATION
+
+    # Verify optional A2 arm end-to-end with a real actordb.yaml loaded over real MCP stdio
+    overlays_dir = tmp_path / "a2_overlays"
+    (overlays_dir / "amortization").mkdir(parents=True)
+    (overlays_dir / "amortization" / "actordb.yaml").write_text(
+        'version: "1.0"\n'
+        'system_id: "amortization_a2_test"\n'
+        'default_submodel: "calculate_amortization_amount"\n'
+        "submodels:\n"
+        "  calculate_amortization_amount:\n"
+        '    entrypoint: "amortization/amount.py:calculate_amortization_amount"\n'
+        '    target: "return_value"\n'
+        '    sense: "min"\n'
+        "    controls:\n"
+        "      period:\n"
+        "        bounds: [12, 360]\n"
+        "    exogenous:\n"
+        "      principal:\n"
+        "        bounds: [10000.0, 500000.0]\n"
+        "      interest_rate:\n"
+        "        bounds: [0.01, 0.25]\n",
+        encoding="utf-8",
+    )
+    with ArmSessionToolbox("A2", spec_amort, governed_overlays_dir=overlays_dir) as tb_a2:
+        cat_a2, res_a2, _ = tb_a2.execute_tool("cge_trace", {"source_path": "."})
+        assert cat_a2 == "mcp"
+        assert res_a2.get("status") == "OK", res_a2
+        assert res_a2.get("system_id") == "amortization_a2_test"
 
     # Verify frozen corpus 184/184 SHA-256 intact and ZERO new/modified bytecode created under repos/
     ok, errs = verify_corpus(REPOS_ROOT)

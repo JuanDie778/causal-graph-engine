@@ -26,6 +26,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import json
+import math
 import os
 import re
 import shutil
@@ -398,6 +399,56 @@ class BaseCodeToolbox:
             self.scratch_dir.mkdir(parents=True, exist_ok=True)
         self.tool_timeout = float(tool_timeout)
         self._script_counter = 0
+        self._isolation_dir = self._ensure_python_isolation_hook()
+
+    def _ensure_python_isolation_hook(self) -> Path:
+        """Creates a scratch-only ``sitecustomize.py`` blocking ``cge``/``benchmark`` imports.
+
+        Protects ``run_python`` isolation even in environments (such as CI) where
+        ``pip install -e ".[dev]"`` has installed an editable ``cge`` finder into
+        ``site-packages``.
+        """
+        iso_dir = self.scratch_dir / "_isolation"
+        iso_dir.mkdir(parents=True, exist_ok=True)
+        sitecustomize_path = iso_dir / "sitecustomize.py"
+        if not sitecustomize_path.exists():
+            sitecustomize_path.write_text(
+                "import os, pathlib, sys\n"
+                "_blocked_roots = {'cge', 'benchmark'}\n"
+                "_iso = os.environ.pop('_FB_ISOLATION_DIR', None)\n"
+                "_repo = os.environ.pop('_FB_BLOCKED_REPO_ROOT', None)\n"
+                "_drop = set()\n"
+                "for _p in (_iso, _repo):\n"
+                "    if _p:\n"
+                "        try:\n"
+                "            _drop.add(str(pathlib.Path(_p).resolve()))\n"
+                "        except OSError:\n"
+                "            _drop.add(_p)\n"
+                "if _drop:\n"
+                "    _new_path = []\n"
+                "    for _entry in sys.path:\n"
+                "        try:\n"
+                "            _res = str(pathlib.Path(_entry).resolve()) if _entry else ''\n"
+                "        except OSError:\n"
+                "            _res = _entry\n"
+                "        if _entry in _drop or _res in _drop:\n"
+                "            continue\n"
+                "        _new_path.append(_entry)\n"
+                "    sys.path[:] = _new_path\n"
+                "for _mod in list(sys.modules):\n"
+                "    if _mod.split('.', 1)[0] in _blocked_roots:\n"
+                "        sys.modules.pop(_mod, None)\n"
+                "class _FieldBenchImportBlocker:\n"
+                "    def find_spec(self, fullname, path=None, target=None):\n"
+                "        if fullname.split('.', 1)[0] in _blocked_roots:\n"
+                "            raise ModuleNotFoundError(\n"
+                "                f\"No module named '{fullname}' (blocked in isolated benchmark sandbox)\"\n"
+                "            )\n"
+                "        return None\n"
+                "sys.meta_path.insert(0, _FieldBenchImportBlocker())\n",
+                encoding="utf-8",
+            )
+        return iso_dir
 
     def close(self) -> None:
         if self._owns_scratch and self.scratch_dir.exists():
@@ -542,6 +593,9 @@ class BaseCodeToolbox:
             formatted = f"{lineno}: {line}"
             if len(formatted) + 1 > char_budget:
                 truncated = True
+                if not rendered_lines and char_budget > 0:
+                    rendered_lines.append(formatted[:char_budget])
+                    actual_end = lineno
                 break
             rendered_lines.append(formatted)
             char_budget -= len(formatted) + 1
@@ -567,7 +621,10 @@ class BaseCodeToolbox:
         script_path.write_text(code, encoding="utf-8")
 
         import_root = (self.workspace_root / self.repo_spec.import_root).resolve()
-        env = build_sanitized_env(pythonpath=str(import_root))
+        isolated_pythonpath = f"{self._isolation_dir}{os.pathsep}{import_root}"
+        env = build_sanitized_env(pythonpath=isolated_pythonpath)
+        env["_FB_ISOLATION_DIR"] = str(self._isolation_dir)
+        env["_FB_BLOCKED_REPO_ROOT"] = str(REPO_ROOT.resolve())
 
         t0 = time.perf_counter()
         try:
@@ -617,17 +674,27 @@ class BaseCodeToolbox:
     def execute_tool(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         args = arguments if isinstance(arguments, dict) else {}
         if name == "list_dir":
-            return self.list_dir(path=str(args.get("path", ".")))
+            raw_path = args.get("path")
+            if raw_path is None:
+                path_arg = "."
+            elif isinstance(raw_path, str):
+                path_arg = raw_path
+            else:
+                return {"status": "ERROR", "error_code": "INVALID_ARGUMENTS", "message": "path must be a string."}
+            return self.list_dir(path=path_arg)
         if name == "read_file":
-            if "path" not in args:
-                return {"status": "ERROR", "error_code": "INVALID_ARGUMENTS", "message": "Missing required 'path'."}
+            raw_path = args.get("path")
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                return {"status": "ERROR", "error_code": "INVALID_ARGUMENTS", "message": "Missing required string 'path'."}
+            raw_start = args.get("start_line")
+            raw_end = args.get("end_line")
             return self.read_file(
-                path=str(args["path"]),
-                start_line=args.get("start_line", 1),
-                end_line=args.get("end_line", 250),
+                path=raw_path,
+                start_line=1 if raw_start is None else raw_start,
+                end_line=250 if raw_end is None else raw_end,
             )
         if name == "run_python":
-            return self.run_python(code=str(args.get("code", "")))
+            return self.run_python(code=args.get("code"))  # type: ignore[arg-type]
         return {
             "status": "ERROR",
             "error_code": "TOOL_NOT_AVAILABLE_IN_ARM",
@@ -668,20 +735,48 @@ def _extract_mcp_call_payload(call_result: Any) -> Dict[str, Any]:
     return {"status": "ERROR" if is_err else "OK", "message": "Empty MCP response"}
 
 
+def _sanitize_for_strict_json(value: Any) -> Any:
+    """Recursively converts non-finite floats (NaN/Inf) to None for RFC-8259 JSON."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(k): _sanitize_for_strict_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_for_strict_json(v) for v in value]
+    return value
+
+
 def _truncate_json_payload(payload: Dict[str, Any], max_chars: int) -> str:
-    """Serializes ``payload`` to JSON, wrapping truncated preview as valid JSON if too large."""
-    serialized = json.dumps(payload, ensure_ascii=False, default=str)
+    """Serializes ``payload`` to strict RFC-8259 JSON strictly bounded by ``max_chars``."""
+    clean = _sanitize_for_strict_json(payload)
+    serialized = json.dumps(clean, ensure_ascii=False, allow_nan=False, default=str)
     if len(serialized) <= max_chars:
         return serialized
-    preview_limit = max(256, max_chars - 320)
-    wrapped = {
-        "status": payload.get("status", "OK"),
+
+    target_limit = max(256, int(max_chars))
+    base_wrapper = {
+        "status": clean.get("status", "OK") if isinstance(clean, dict) else "OK",
         "truncated": True,
         "original_chars": len(serialized),
-        "max_chars": max_chars,
-        "preview": serialized[:preview_limit],
+        "max_chars": target_limit,
+        "preview": "",
     }
-    return json.dumps(wrapped, ensure_ascii=False)
+    overhead = len(json.dumps(base_wrapper, ensure_ascii=False, allow_nan=False))
+    budget = max(0, target_limit - overhead)
+
+    # Binary-search preview length so JSON string escaping never pushes output above target_limit
+    lo, hi = 0, min(len(serialized), budget)
+    best = ""
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        candidate = dict(base_wrapper, preview=serialized[:mid])
+        encoded = json.dumps(candidate, ensure_ascii=False, allow_nan=False)
+        if len(encoded) <= target_limit:
+            best = encoded
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best or json.dumps(base_wrapper, ensure_ascii=False, allow_nan=False)
 
 
 class MCPStdioBridge:
@@ -990,7 +1085,7 @@ class ArmSessionToolbox:
 
         if name in self._base_tool_names:
             res = self.base_toolbox.execute_tool(name, arguments)
-            return "base", res, json.dumps(res, ensure_ascii=False, default=str)
+            return "base", res, json.dumps(_sanitize_for_strict_json(res), ensure_ascii=False, allow_nan=False, default=str)
 
         if self.mcp_bridge is not None and name in self._mcp_tool_names:
             res_dict, res_str = self.mcp_bridge.call_tool(name, arguments)
