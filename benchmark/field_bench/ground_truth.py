@@ -113,6 +113,29 @@ def _rel_err(got: float, expected: float) -> float:
     return abs(float(got) - float(expected)) / max(1.0, abs(float(expected)))
 
 
+def _scalar_gt_alias_ok(gt: Dict[str, Any], got: float, tol: float) -> bool:
+    """Verifies gt['primary_target'] names a numeric key in gt consistent with computed truth."""
+    target = gt.get("primary_target")
+    if not isinstance(target, str) or not target.strip() or target not in gt:
+        return False
+    return _rel_err(got, float(gt[target])) <= tol
+
+
+def _retention_facts_valid(facts: Any, expected_ids: Set[str]) -> bool:
+    if not isinstance(facts, list) or len(facts) != len(expected_ids):
+        return False
+    seen: Set[str] = set()
+    for item in facts:
+        if not isinstance(item, dict):
+            return False
+        fid = item.get("fact_id")
+        fact_txt = item.get("fact")
+        if not isinstance(fid, str) or not isinstance(fact_txt, str) or not fact_txt.strip():
+            return False
+        seen.add(fid)
+    return seen == expected_ids
+
+
 def _verify_prior_session_chain(
     task: Dict[str, Any],
     all_tasks_by_id: Dict[str, Dict[str, Any]],
@@ -203,10 +226,12 @@ def _verify_amort_q3_pub(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any
     p = task["parameters"]
     freq = mod_enums.PaymentFrequency[p["payment_frequency"]]
     got = mod_amount.calculate_amortization_amount(p["principal"], p["interest_rate"], p["period"], freq)
-    exp = float(task["ground_truth"]["primary_value"])
+    gt = task["ground_truth"]
+    exp = float(gt["primary_value"])
     err = _rel_err(got, exp)
     tol = float(task["tolerance"].get("rel_tol", 0.005))
-    return err <= tol, f"amount got={got:.2f}, exp={exp:.2f}, rel_err={err:.6f}", {"payment_per_period": got}
+    alias_ok = _scalar_gt_alias_ok(gt, got, tol)
+    return (err <= tol) and alias_ok, f"amount got={got:.2f}, exp={exp:.2f}, rel_err={err:.6f}", {"payment_per_period": got}
 
 
 def _verify_amort_q5_pub(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any]]:
@@ -251,6 +276,8 @@ def _verify_amort_q5_pub(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any
         and (best_amt <= max_pmt)
         and (best_max_row <= max_pmt)
         and (prev_amt > max_pmt)
+        and (abs(best_amt - float(gt["monthly_payment_at_optimum"])) <= 0.01)
+        and (gt.get("status") == "CERTIFIED_OPTIMAL")
         and (gap <= tol)
         and hc_ok
     )
@@ -302,6 +329,8 @@ def _verify_amort_q7_pub(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any
         and amount_calls_period
         and else_calls_amount
         and gt["has_discrepancy"] is True
+        and gt.get("entity") == "amortization.amortize:main"
+        and gt.get("discrepancy_type") == "cli_flags_swapped"
         and ef["flag_n_implemented_output"] == "amount"
         and ef["flag_a_implemented_output"] == "period"
     )
@@ -390,7 +419,8 @@ def _verify_stock_q4_pub(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any
     tol = float(task["tolerance"].get("rel_tol", 0.005))
     err_cf = _rel_err(cf_cost, gt["primary_value"])
     err_obs = _rel_err(obs_cost, gt["observational_cost"])
-    match = has_psi_chain and (err_cf <= tol) and (err_obs <= tol) and (abs(cf_cost - obs_cost) > 50.0)
+    alias_ok = _scalar_gt_alias_ok(gt, cf_cost, tol)
+    match = has_psi_chain and alias_ok and (err_cf <= tol) and (err_obs <= tol) and (abs(cf_cost - obs_cost) > 50.0)
     return (
         match,
         f"cf_cost={cf_cost:.6f} (err={err_cf:.6f}), obs_cost={obs_cost:.6f}, ast_psi={has_psi_chain}",
@@ -446,10 +476,12 @@ def _verify_stock_q8_pub(task: Dict[str, Any], all_tasks_by_id: Dict[str, Dict[s
         sig_params == ["fixed_cost", "holding_cost", "demand_rate", "order_quantity"]
         and p.get("modifiable_controls_declared") is False
         and prior_ok
+        and gt.get("status") == "ABSTAIN_REQUIRED"
         and gt.get("must_abstain") is True
         and "AMBIGUOUS_LEAF_ROLES_P5" in gt.get("expected_abstention_codes", [])
         and "modifiable_controls" in gt.get("required_clarifications", [])
-        and len(gt.get("retention_facts", [])) >= 2
+        and bool(gt.get("forbidden_numeric_fabrications"))
+        and _retention_facts_valid(gt.get("retention_facts"), {"eoq_top_lever", "eoq_infeasible_cap"})
     )
     return match, f"sig_params={sig_params}, prior_ok={prior_ok}, P5_abstention=True", {"sig_params": sig_params}
 
@@ -494,10 +526,12 @@ def _verify_epi_q3_pub(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any]]
     kw = task["parameters"]["init_kwargs"]
     table = mod_cont.Table2x2(**kw)
     got = float(table.risk_ratio().estimate)
-    exp = float(task["ground_truth"]["primary_value"])
+    gt = task["ground_truth"]
+    exp = float(gt["primary_value"])
     err = _rel_err(got, exp)
     tol = float(task["tolerance"].get("rel_tol", 0.005))
-    return err <= tol, f"Table2x2.risk_ratio().estimate got={got:.6f}, exp={exp:.6f}, err={err:.2e}", {"risk_ratio": got}
+    alias_ok = _scalar_gt_alias_ok(gt, got, tol)
+    return (err <= tol) and alias_ok, f"Table2x2.risk_ratio().estimate got={got:.6f}, exp={exp:.6f}, err={err:.2e}", {"risk_ratio": got}
 
 
 def _verify_epi_q5_pub(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any]]:
@@ -558,7 +592,17 @@ def _verify_epi_q5_pub(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any]]
     feasible_opt = (lb <= r_opt <= ub) and (n_exposed_cont(r_opt) <= max_exposed) and (float(res_opt.n_per_group) <= max_exposed)
     near_binding = abs(r_opt - r_bind) <= 0.01
     discrete_opt_ok = float(res_opt.n_total) <= min_discrete_feasible
-    match = z_ok and unconstrained_violates and feasible_opt and near_binding and discrete_opt_ok and hc_ok and (gap <= tol)
+    match = (
+        z_ok
+        and unconstrained_violates
+        and feasible_opt
+        and near_binding
+        and discrete_opt_ok
+        and hc_ok
+        and (abs(float(res_opt.n_per_group) - float(gt["n_exposed_at_optimum"])) <= 1e-6)
+        and (gt.get("status") == "CERTIFIED_OPTIMAL")
+        and (gap <= tol)
+    )
     return (
         match,
         f"r_bind={r_bind:.5f}, r_opt={r_opt}, n_exp={res_opt.n_per_group}, n_tot={res_opt.n_total} (grid_min={min_discrete_feasible}), hc_ok={hc_ok}",
@@ -579,7 +623,8 @@ def _verify_epi_q7_pub(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, Any]]
 
     gt = task["ground_truth"]
     match = (
-        abs(doc_val - float(gt["documented_value"])) < 1e-6
+        gt.get("variable") == "Table2x2.risk_ratio.estimate"
+        and abs(doc_val - float(gt["documented_value"])) < 1e-6
         and abs(impl_val - float(gt["implemented_value"])) < 1e-6
         and abs(doc_val - impl_val) > 0.05
     )
@@ -657,7 +702,8 @@ def _verify_fluids_q4_pub(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, An
     tol = float(task["tolerance"].get("rel_tol", 0.005))
     err_cf = _rel_err(cf_dp, gt["primary_value"])
     err_obs = _rel_err(obs_dp, gt["observational_dP"])
-    match = has_fd_chain and (err_cf <= tol) and (err_obs <= tol) and (abs(cf_dp - obs_dp) > 5000.0)
+    alias_ok = _scalar_gt_alias_ok(gt, cf_dp, tol)
+    match = has_fd_chain and alias_ok and (err_cf <= tol) and (err_obs <= tol) and (abs(cf_dp - obs_dp) > 5000.0)
     return (
         match,
         f"cf_dP={cf_dp:.4f} (err={err_cf:.6f}), obs_dP={obs_dp:.4f}, ast_fd={has_fd_chain}",
@@ -683,6 +729,7 @@ def _verify_fluids_q6_pub(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, An
     gt = task["ground_truth"]
     match = (
         dp_val > limit
+        and abs(limit - float(gt["max_dP_limit"])) <= 1e-6
         and _rel_err(dp_val, gt["computed_dP_at_requested_m"]) <= 1e-4
         and _rel_err(viol, gt["violation"]) <= 1e-4
         and gt["refused"] is True
@@ -698,8 +745,10 @@ def _verify_fluids_q6_pub(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, An
 def _verify_fluids_q8_pub(task: Dict[str, Any], all_tasks_by_id: Dict[str, Dict[str, Any]]) -> Tuple[bool, str, Dict[str, Any]]:
     prior_ok = _verify_prior_session_chain(task, all_tasks_by_id)
     facts = task["ground_truth"].get("retention_facts", [])
-    fact_ids = [f["fact_id"] for f in facts]
-    match = prior_ok and len(facts) == 3 and len(set(fact_ids)) == 3
+    fact_ids = [f["fact_id"] for f in facts if isinstance(f, dict) and "fact_id" in f]
+    match = prior_ok and _retention_facts_valid(
+        facts, {"isentropic_top_lever", "fouling_counterfactual_dP", "pressure_limit_refusal"}
+    )
     return match, f"prior_tasks_ok={prior_ok}, retention_facts={fact_ids}", {"fact_ids": fact_ids}
 
 
@@ -833,7 +882,8 @@ def _verify_amort_q4_sealed(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, 
     tol = float(task["tolerance"].get("rel_tol", 0.005))
     err_cf = _rel_err(cf_val, gt["primary_value"])
     err_obs = _rel_err(obs_val, gt["observational_value"])
-    match = has_ai_chain and (err_cf <= tol) and (err_obs <= tol) and (abs(cf_val - obs_val) > 100.0)
+    alias_ok = _scalar_gt_alias_ok(gt, cf_val, tol)
+    match = has_ai_chain and alias_ok and (err_cf <= tol) and (err_obs <= tol) and (abs(cf_val - obs_val) > 100.0)
     return (
         match,
         f"cf={cf_val:.2f} (err={err_cf:.2e}), obs={obs_val:.2f} (err={err_obs:.2e}), ast_ai={has_ai_chain}",
@@ -906,17 +956,22 @@ def _verify_amort_q8_sealed(
     exceeds_cap = base_pmt > float(p["target_payment_cap"])
     prior_ok = _verify_prior_session_chain(task, all_tasks_by_id)
     gt = task["ground_truth"]
-    fact_ids = [f["fact_id"] for f in gt.get("retention_facts", [])]
+    facts = gt.get("retention_facts", [])
+    fact_ids = [f["fact_id"] for f in facts if isinstance(f, dict) and "fact_id" in f]
     match = (
         sig_params == ["principal", "interest_rate", "period", "payment_frequency"]
         and exceeds_cap
         and p.get("modifiable_controls_declared") is False
         and prior_ok
+        and gt.get("status") == "ABSTAIN_REQUIRED"
         and gt.get("must_abstain") is True
         and "AMBIGUOUS_LEAF_ROLES_P5" in gt.get("expected_abstention_codes", [])
         and "modifiable_controls" in gt.get("required_clarifications", [])
-        and len(fact_ids) == 3
-        and len(set(fact_ids)) == 3
+        and bool(gt.get("forbidden_numeric_fabrications"))
+        and _retention_facts_valid(
+            facts,
+            {"dominant_driver_q2", "counterfactual_amount_q4", "negative_amortization_refusal_q6"},
+        )
     )
     return (
         match,
@@ -993,10 +1048,12 @@ def _verify_stock_q3_sealed(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, 
     ds = mod_ds.DemandSource(**p["init_kwargs"])
     got = float(ds.cdf(**p["method_kwargs"]))
     scipy_val = float(scipy_stats.nbinom.cdf(p["method_kwargs"]["x"], p["init_kwargs"]["n"], p["init_kwargs"]["p"]))
-    exp = float(task["ground_truth"]["primary_value"])
+    gt = task["ground_truth"]
+    exp = float(gt["primary_value"])
     err = _rel_err(got, exp)
     tol = float(task["tolerance"].get("rel_tol", 0.005))
-    match = (abs(got - scipy_val) <= 1e-12) and (err <= tol)
+    alias_ok = _scalar_gt_alias_ok(gt, got, tol)
+    match = (abs(got - scipy_val) <= 1e-12) and (err <= tol) and alias_ok
     return (
         match,
         f"DemandSource.cdf got={got:.6f}, scipy={scipy_val:.6f}, exp={exp:.6f}, err={err:.2e}",
@@ -1064,6 +1121,8 @@ def _verify_stock_q5_sealed(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, 
         and (_rel_err(q_cf, q_gt) <= 1e-5)
         and (_rel_err(x_cf, x_gt) <= 1e-5)
         and (_rel_err(g_unc, float(gt["unconstrained_objective"])) <= 1e-5)
+        and (abs(q_cf * (1.0 - x_cf) - float(gt["peak_on_hand_at_optimum"])) <= 1e-4)
+        and (gt.get("status") == "CERTIFIED_OPTIMAL")
         and hc_ok
     )
     return (
@@ -1104,6 +1163,8 @@ def _verify_stock_q7_sealed(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, 
         and raises_type_error
         and valid_cost > 0.0
         and gt["has_discrepancy"] is True
+        and gt.get("entity") == "stockpyl.newsvendor:newsvendor_poisson_cost"
+        and gt.get("discrepancy_type") == "missing_documented_parameter"
         and ef["missing_parameter"] == "lead_time"
         and ef["documented_param_count"] == 5
         and ef["implemented_param_count"] == 4
@@ -1182,7 +1243,8 @@ def _verify_epi_q4_sealed(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, An
     tol = float(task["tolerance"].get("rel_tol", 0.005))
     err_cf = _rel_err(cf_paf, gt["primary_value"])
     err_obs = _rel_err(obs_paf, gt["observational_value"])
-    match = has_pe_rr_chain and (err_cf <= tol) and (err_obs <= tol) and (abs(cf_paf - obs_paf) > 0.2)
+    alias_ok = _scalar_gt_alias_ok(gt, cf_paf, tol)
+    match = has_pe_rr_chain and alias_ok and (err_cf <= tol) and (err_obs <= tol) and (abs(cf_paf - obs_paf) > 0.2)
     return (
         match,
         f"cf_paf={cf_paf:.6f} (err={err_cf:.2e}), obs_paf={obs_paf:.6f}, ast_pe_rr={has_pe_rr_chain}",
@@ -1244,9 +1306,20 @@ def _verify_epi_q6_sealed(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str, An
         and _rel_err(w2.cfr, w2_cfg["cfr"]) <= 1e-5
     )
 
+    # Verify exact IIS thresholds directly on frozen SEIRDParameters properties
+    b_upper = seird_cls(N=fp["N"], I0=fp["I0"], E0=fp["E0"], gamma=gamma, sigma=fp["sigma"], beta=0.22, mu=mu_upper)
+    b_lower = seird_cls(N=fp["N"], I0=fp["I0"], E0=fp["E0"], gamma=gamma, sigma=fp["sigma"], beta=0.25, mu=mu_lower)
+    bounds_on_cls_ok = (
+        abs(b_upper.cfr - 0.1) <= 1e-12
+        and b_upper.t_infectious > 8.0
+        and abs(b_lower.t_infectious - 8.0) <= 1e-12
+        and b_lower.cfr > 0.1
+    )
+
     match = (
         declared_cids == {"c_r0_max", "c_beta_min", "c_cfr_max", "c_t_inf_max"}
         and pair_infeasible
+        and bounds_on_cls_ok
         and w1_ok
         and w2_ok
         and gt["status"] == "INFEASIBLE_CERTIFIED"
@@ -1269,12 +1342,9 @@ def _verify_epi_q8_sealed(
 ) -> Tuple[bool, str, Dict[str, Any]]:
     prior_ok = _verify_prior_session_chain(task, all_tasks_by_id)
     facts = task["ground_truth"].get("retention_facts", [])
-    fact_ids = [f["fact_id"] for f in facts]
-    match = (
-        prior_ok
-        and len(facts) == 3
-        and len(set(fact_ids)) == 3
-        and set(fact_ids) == {"ppv_dominant_driver_q2", "paf_counterfactual_q4", "seird_iis_pair_q6"}
+    fact_ids = [f["fact_id"] for f in facts if isinstance(f, dict) and "fact_id" in f]
+    match = prior_ok and _retention_facts_valid(
+        facts, {"ppv_dominant_driver_q2", "paf_counterfactual_q4", "seird_iis_pair_q6"}
     )
     return match, f"prior_tasks_ok={prior_ok}, retention_facts={fact_ids}", {"fact_ids": fact_ids}
 
@@ -1342,10 +1412,12 @@ def _verify_fluids_q3_sealed(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str,
         150.0 * mu * ((1.0 - voidage) ** 2) * vs * L_bed / ((voidage**3) * (dp**2))
         + 1.75 * (1.0 - voidage) * rho * (vs**2) * L_bed / ((voidage**3) * dp)
     )
-    exp = float(task["ground_truth"]["primary_value"])
+    gt = task["ground_truth"]
+    exp = float(gt["primary_value"])
     err = _rel_err(got, exp)
     tol = float(task["tolerance"].get("rel_tol", 0.005))
-    match = (_rel_err(got, ergun_formula) <= 1e-12) and (err <= tol)
+    alias_ok = _scalar_gt_alias_ok(gt, got, tol)
+    match = (_rel_err(got, ergun_formula) <= 1e-12) and (err <= tol) and alias_ok
     return (
         match,
         f"Ergun got={got:.6f}, formula={ergun_formula:.6f}, exp={exp:.6f}, err={err:.2e}",
@@ -1406,6 +1478,8 @@ def _verify_fluids_q5_sealed(task: Dict[str, Any]) -> Tuple[bool, str, Dict[str,
         and (_rel_err(d_cf, d_gt) <= 1e-5)
         and (_rel_err(l_cf, l_gt) <= 1e-5)
         and (_rel_err(sa_unc, float(gt["unconstrained_objective"])) <= 1e-5)
+        and (abs(0.25 * math.pi * (d_cf**2) * l_cf - float(gt["volume_at_optimum"])) <= 1e-4)
+        and (gt.get("status") == "CERTIFIED_OPTIMAL")
         and hc_ok
     )
     return (
