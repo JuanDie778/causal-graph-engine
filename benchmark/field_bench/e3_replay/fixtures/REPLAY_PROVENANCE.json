@@ -1,0 +1,275 @@
+{
+  "schema_version": "1.0",
+  "storage_format": "blobs/<sha256>.gz",
+  "cases": [
+    {
+      "case_id": "H0_control_fluids_rao_kumar_equiv",
+      "kind": "negative_control",
+      "repo_id": "fluids",
+      "repo_url": "https://github.com/CalebBell/fluids.git",
+      "base_commit_sha": "5fea19df25df7876f5a942f694dec31d3c15a203",
+      "base_commit_date": "2026-06-22 20:23:54 -0600",
+      "base_commit_author": "Caleb Bell",
+      "base_commit_subject": "Correct the Rao-Kumar friction expression",
+      "head_commit_sha": "7fd99773306a251fbdb6d52ff5683df3ff5511b2",
+      "head_commit_date": "2026-06-22 20:23:48 -0600",
+      "head_commit_author": "Caleb Bell",
+      "head_commit_subject": "Handle zero singular values in gelsd",
+      "pkg_subpath": "fluids",
+      "entrypoint": "Rao_Kumar_2007",
+      "expected_verdict": "PASS",
+      "expected_exit_code": 0,
+      "expected_codes": [],
+      "description": "Algebraic refactoring in Rao_Kumar_2007: (0.444 + 0.135*Re)/Re -> 0.444/Re + 0.135. Negative control proving zero false positives on pure algebraic rewrites.",
+      "base_files_sha256": {
+        "fluids/__init__.py": "0b2928e79fe2756542f8eac7fb18a633e9d3a5ab4921a0420e13619814766739",
+        "fluids/safety_valve.py": "7ca429a72268baf5c6175ed7c8379a7e7a44fa49fa878db75c4833d170eb859b",
+        "fluids/friction.py": "aae42aac1f769f7dc223979da5bd0b8b90b19a7c0b60fd92b2147ed33829814d"
+      },
+      "head_files_sha256": {
+        "fluids/__init__.py": "0b2928e79fe2756542f8eac7fb18a633e9d3a5ab4921a0420e13619814766739",
+        "fluids/safety_valve.py": "7ca429a72268baf5c6175ed7c8379a7e7a44fa49fa878db75c4833d170eb859b",
+        "fluids/friction.py": "957d1e04f5862d88cde770e56757179eceead816ca59a383fe5787188058883e"
+      }
+    },
+    {
+      "case_id": "H1_fluids_papaevangelo_log10",
+      "kind": "historical_bug",
+      "repo_id": "fluids",
+      "repo_url": "https://github.com/CalebBell/fluids.git",
+      "base_commit_sha": "5fa218f9c15f62e2a7f864b97991f4837ddeefe7",
+      "base_commit_date": "2026-07-26 10:23:22 -0600",
+      "base_commit_author": "Vincent Gao",
+      "base_commit_subject": "Fix Papaevangelo_2010 friction factor: log10 not natural log in numerator (#97)",
+      "head_commit_sha": "091070e90f6b556183a242184cf83e502740cf0d",
+      "head_commit_date": "2026-06-22 22:33:14 -0600",
+      "head_commit_author": "Caleb Bell",
+      "head_commit_subject": "CI fix for cx_Freeze scipy 1.18 incompatibility",
+      "pkg_subpath": "fluids",
+      "entrypoint": "Papaevangelo_2010",
+      "expected_verdict": "FAIL",
+      "expected_exit_code": 1,
+      "expected_codes": [
+        "MECHANISM_OUTPUT_DRIFT"
+      ],
+      "description": "PR #97 in fluids/friction.py: Papaevangelo_2010 used natural log(Re) instead of log10(Re) in x1 = 7.0 - log10(Re), causing -15.3% error at Re=1e5 and unphysical negative friction factors (f_D < 0) at Re >= 2e6 while unit tests asserted the self-recorded buggy float.",
+      "base_files_sha256": {
+        "fluids/__init__.py": "57eea397ab88782a6a8bb842957ac86e215da7840706973586af8ab177c0e1d1",
+        "fluids/constants/__init__.py": "0c5536448a47c3c610df3709bcd26a5ef3d6b0fa05b7229478513f978b779a02",
+        "fluids/constants/constants.py": "24c549c64b75225db78f73a4d7ac0a54790cbebab51c0dba40f3c0fda5fd61f9",
+        "fluids/friction.py": "1e13b9bb870db2c26eece135afa43feb8800a7baf431ab82b1e34d9e2b287f80"
+      },
+      "head_files_sha256": {
+        "fluids/__init__.py": "57eea397ab88782a6a8bb842957ac86e215da7840706973586af8ab177c0e1d1",
+        "fluids/constants/__init__.py": "0c5536448a47c3c610df3709bcd26a5ef3d6b0fa05b7229478513f978b779a02",
+        "fluids/constants/constants.py": "24c549c64b75225db78f73a4d7ac0a54790cbebab51c0dba40f3c0fda5fd61f9",
+        "fluids/friction.py": "6e0327c701e8dc63a0fb2cc87a03cd3c4e25e2a86387b7f31d17b340e2e75a7c"
+      }
+    },
+    {
+      "case_id": "H2_fluids_dp_acceleration_2x",
+      "kind": "historical_bug",
+      "repo_id": "fluids",
+      "repo_url": "https://github.com/CalebBell/fluids.git",
+      "base_commit_sha": "8ad9bd0696fefc377bb005b5ed2a24811ac3e53a",
+      "base_commit_date": "2022-08-14 15:43:28 -0600",
+      "base_commit_author": "Caleb Bell",
+      "base_commit_subject": "Fix",
+      "head_commit_sha": "9f2cc13615b82f6eee5dba005f436cf1457afb54",
+      "head_commit_date": "2022-08-13 16:27:37 -0600",
+      "head_commit_author": "Caleb Bell",
+      "head_commit_subject": "Small change",
+      "pkg_subpath": "fluids",
+      "entrypoint": "one_phase_dP_acceleration",
+      "expected_verdict": "FAIL",
+      "expected_exit_code": 1,
+      "expected_codes": [
+        "MECHANISM_OUTPUT_DRIFT"
+      ],
+      "description": "fluids/friction.py: one_phase_dP_acceleration omitted the 0.5 kinetic factor in 0.5 * G^2 * (1/rho_o - 1/rho_i), overpredicting acceleration pressure drop by 2.0x (upstream fix commit modified zero test files).",
+      "base_files_sha256": {
+        "fluids/__init__.py": "9af9a81ff9aacc463227b808d21a98a206af4f511826f9682bc5f1b671785898",
+        "fluids/constants/__init__.py": "0deefa5e7a845455381d0a2ddeb9ad7b8c01e23cdbb892d1a9956d7c547e0508",
+        "fluids/constants/constants.py": "35d0391cc94a45ab15c2112412159953107b6620b960c3b22da71ef6daabd3e7",
+        "fluids/friction.py": "b96adfe2b148395793ce2616795260068acb0eaebeabb04e09cbf17012fe98ec"
+      },
+      "head_files_sha256": {
+        "fluids/__init__.py": "9af9a81ff9aacc463227b808d21a98a206af4f511826f9682bc5f1b671785898",
+        "fluids/constants/__init__.py": "0deefa5e7a845455381d0a2ddeb9ad7b8c01e23cdbb892d1a9956d7c547e0508",
+        "fluids/constants/constants.py": "35d0391cc94a45ab15c2112412159953107b6620b960c3b22da71ef6daabd3e7",
+        "fluids/friction.py": "b0293974bf4f5408bf6c1ee9b574290a608428227fac2c10ff324d45e0ab0e20"
+      }
+    },
+    {
+      "case_id": "H3_fluids_api520_n_regime",
+      "kind": "historical_bug",
+      "repo_id": "fluids",
+      "repo_url": "https://github.com/CalebBell/fluids.git",
+      "base_commit_sha": "228800fa9a1f31a9ad8c13af63233833f58498fc",
+      "base_commit_date": "2021-12-27 16:24:12 -0700",
+      "base_commit_author": "Caleb Bell",
+      "base_commit_subject": "Correct a test",
+      "head_commit_sha": "2437f840eb1b291db9a572232e2b2f1d4e3cbc59",
+      "head_commit_date": "2021-12-25 11:42:44 -0700",
+      "head_commit_author": "Caleb Bell",
+      "head_commit_subject": "Small documentation change",
+      "pkg_subpath": "fluids",
+      "entrypoint": "API520_N",
+      "expected_verdict": "FAIL",
+      "expected_exit_code": 1,
+      "expected_codes": [
+        "MECHANISM_OUTPUT_DRIFT"
+      ],
+      "description": "fluids/safety_valve.py: API520_N omitted the API 520 sub-critical steam pressure regime guard (if P1 <= 10339 kPa: KN = 1.0), applying the high-pressure Napier correction across all pressures.",
+      "base_files_sha256": {
+        "fluids/__init__.py": "a12ba020895c7d5757567fd9f5ac3848d9165c715e2d618057de9a4b5245a026",
+        "fluids/constants/__init__.py": "0deefa5e7a845455381d0a2ddeb9ad7b8c01e23cdbb892d1a9956d7c547e0508",
+        "fluids/constants/constants.py": "83cf2e9272f5ea1bef00fade9c0c9e4ea20a0ff2c44c47dbbf3c031726bb38f9",
+        "fluids/safety_valve.py": "be3cae371fd44ed61cdb4bcb6f533a057277f14ecfe4aed0081231dec5bf13c8"
+      },
+      "head_files_sha256": {
+        "fluids/__init__.py": "a12ba020895c7d5757567fd9f5ac3848d9165c715e2d618057de9a4b5245a026",
+        "fluids/constants/__init__.py": "0deefa5e7a845455381d0a2ddeb9ad7b8c01e23cdbb892d1a9956d7c547e0508",
+        "fluids/constants/constants.py": "83cf2e9272f5ea1bef00fade9c0c9e4ea20a0ff2c44c47dbbf3c031726bb38f9",
+        "fluids/safety_valve.py": "fdc140b5480a963ca5d52f65d72fb52a2ced3f04ac480d66294392163681aa97"
+      }
+    },
+    {
+      "case_id": "H4_fluids_crane_tp410_errata",
+      "kind": "historical_bug",
+      "repo_id": "fluids",
+      "repo_url": "https://github.com/CalebBell/fluids.git",
+      "base_commit_sha": "c502a4a2c738a7b0bd4938484a39e7dfc4b74a9d",
+      "base_commit_date": "2017-08-13 13:00:52 -0300",
+      "base_commit_author": "Caleb Bell",
+      "base_commit_subject": "Update a few Crane formulas for their errata",
+      "head_commit_sha": "b2215185e266fb2209e94b40a60933c06518ce0e",
+      "head_commit_date": "2017-07-30 15:53:11 -0300",
+      "head_commit_author": "Caleb Bell",
+      "head_commit_subject": "0.1.66 release",
+      "pkg_subpath": "fluids",
+      "entrypoint": "K_branch_diverging_Crane",
+      "expected_verdict": "FAIL",
+      "expected_exit_code": 1,
+      "expected_codes": [
+        "MECHANISM_OUTPUT_DRIFT"
+      ],
+      "description": "fluids/fittings.py (Crane TP-410 Errata fix c502a4a): K_branch_diverging_Crane inverted the Q_ratio <= 0.4 and Q_ratio <= 0.6 piecewise thresholds across beta^2 <= 0.35 and omitted the angle < 75 deg vs >= 75 deg wye/tee regime split.",
+      "base_files_sha256": {
+        "fluids/__init__.py": "7eef48313f835c43d6f05736d170a11c436156a776249b9b0fba8b461c7e2d08",
+        "fluids/safety_valve.py": "c8fcdc0f07d3d216d817decdaba3e3171ca11f07be4a3861b5d62cf8220d9b55",
+        "fluids/fittings.py": "afa370ed6f0f6bc90282dda8a8864d1648c48170d0ec35ccaab41691d340cd45"
+      },
+      "head_files_sha256": {
+        "fluids/__init__.py": "7eef48313f835c43d6f05736d170a11c436156a776249b9b0fba8b461c7e2d08",
+        "fluids/safety_valve.py": "c8fcdc0f07d3d216d817decdaba3e3171ca11f07be4a3861b5d62cf8220d9b55",
+        "fluids/fittings.py": "47eb74de1b619db07877350da6e9c1b7b61f87653b8d802330db8dc8f951a377"
+      }
+    },
+    {
+      "case_id": "H5_amortization_monthly_scaling",
+      "kind": "historical_bug",
+      "repo_id": "amortization",
+      "repo_url": "https://github.com/roniemartinez/amortization.git",
+      "base_commit_sha": "40aaa5b098aa5fb9a8c8bd0fe7150436679208b1",
+      "base_commit_date": "2021-11-09 22:20:05 +0100",
+      "base_commit_author": "Ronie Martinez",
+      "base_commit_subject": "🐛 Fix calculation (#38)",
+      "head_commit_sha": "f004d77f062d698afcde53df56a70c31b6ef29b1",
+      "head_commit_date": "2021-11-09 09:25:47 +0100",
+      "head_commit_author": "dependabot[bot]",
+      "head_commit_subject": "⬆️ [skip actions] Bump isort from 5.10.0 to 5.10.1 (#37)",
+      "pkg_subpath": "amortization",
+      "entrypoint": "calculate_amortization_amount",
+      "expected_verdict": "FAIL",
+      "expected_exit_code": 1,
+      "expected_codes": [
+        "MECHANISM_OUTPUT_DRIFT"
+      ],
+      "description": "PR #38 in amortization/amount.py: calculate_amortization_amount applied annual interest_rate directly per monthly period without dividing by 12 ($15,402.71 vs $4,840.08 on $150k, 10%, 36m).",
+      "base_files_sha256": {
+        "amortization/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "amortization/amount.py": "7a8b634f7a7ab79dc87e786fae17aeba5de6d58d07a93b8e7d65b9b09429ef39",
+        "amortization/schedule.py": "c395ed09274de6d3140f0a79590ce88840d182c6b2e53264c1705649af02426e"
+      },
+      "head_files_sha256": {
+        "amortization/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "amortization/amount.py": "59749c26bd33d376c0ae2ac3e2ce20d7835c5a5da2d0d8e9781ff8cfc8f0be96",
+        "amortization/schedule.py": "05a671067ad4cc16e0f9c58d334340d4d58539ac53ce892e93b30aa17f7b247e"
+      }
+    },
+    {
+      "case_id": "H6a_amortization_period_guard",
+      "kind": "historical_bug",
+      "repo_id": "amortization",
+      "repo_url": "https://github.com/roniemartinez/amortization.git",
+      "base_commit_sha": "2a6e814c8383bda9b8a921bebbd888097361258b",
+      "base_commit_date": "2026-04-06 00:58:17 +0100",
+      "base_commit_author": "Ronie Martinez",
+      "base_commit_subject": "feat: bump to v3.0.0 with tooling modernization and breaking changes (#249)",
+      "head_commit_sha": "b2670c32577c266ebff8a0e6ecb44584c94c30a0",
+      "head_commit_date": "2026-04-05 23:38:26 +0100",
+      "head_commit_author": "dependabot[bot]",
+      "head_commit_subject": ":arrow_up: Bump codecov/codecov-action from 5.5.2 to 6.0.0 (#248)",
+      "pkg_subpath": "amortization",
+      "entrypoint": "calculate_amortization_period",
+      "expected_verdict": "FAIL",
+      "expected_exit_code": 1,
+      "expected_codes": [
+        "HARD_CONSTRAINT_REMOVED",
+        "PRECONDITION_BOUNDS_WEAKENED"
+      ],
+      "description": "PR #249 in amortization/period.py: calculate_amortization_period lacked the mathematical feasibility guard amount > principal * adjusted_interest and positivity precondition bounds.",
+      "base_files_sha256": {
+        "amortization/__init__.py": "35dcde9ee7dc53c2073962bd8a7f4b09b6aa83bc68842f55b3b4173b1f0610f2",
+        "amortization/enums.py": "d971172b5f055bfee0f8eb6fa834513055c1d06b15ab103be5832d9771627376",
+        "amortization/amount.py": "5660a445baeb469b73ca2d241655c64160b319e5f64c8f7ffdbf8e15c0d8a996",
+        "amortization/schedule.py": "f7fa8c3c65a2192071eed7c9c6b19dc2052a4aa78584b9b8a28a67e8dc8deb71",
+        "amortization/period.py": "5942081351c15749ca0b8ba32b0c70720530c98a0a708bc33c9076d479e8de16"
+      },
+      "head_files_sha256": {
+        "amortization/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "amortization/enums.py": "2f7fecf3b7dd4e02a8ca95979cdad1e09a4ab7b8f047c9b63e0a0468bfc48204",
+        "amortization/amount.py": "93ec0352d49a15b8299a347f8698b7a5fbe10e72f2bd89df960f37c6160372fb",
+        "amortization/schedule.py": "45589fad19e6985cd4f90e3ab360601b89f8060b353c7b14734eeef11d140245",
+        "amortization/period.py": "82bdd316f1dfd808fdf5602ada9fc87776b8ff3040018af2ab5111d1f2e42057"
+      }
+    },
+    {
+      "case_id": "H6b_amortization_small_rate_singularity",
+      "kind": "historical_bug",
+      "repo_id": "amortization",
+      "repo_url": "https://github.com/roniemartinez/amortization.git",
+      "base_commit_sha": "3adf7c24c83c2f319116083b0e858851ba69dfa0",
+      "base_commit_date": "2026-09-28 23:26:17 +0100",
+      "base_commit_author": "kadyrbekovhamit-cyber",
+      "base_commit_subject": "fix: amortization amount for very small rates (#315)",
+      "head_commit_sha": "e58059de2b397ef587cf48217f483784e3ad8a18",
+      "head_commit_date": "2026-09-28 22:41:54 +0100",
+      "head_commit_author": "dependabot[bot]",
+      "head_commit_subject": "ci: bump github/codeql-action from 4.38.1 to 4.38.2 (#316)",
+      "pkg_subpath": "amortization",
+      "entrypoint": "calculate_amortization_amount",
+      "expected_verdict": "FAIL",
+      "expected_exit_code": 1,
+      "expected_codes": [
+        "DOMAIN_SINGULARITY_INTRODUCED"
+      ],
+      "description": "PR #315 in amortization/amount.py: IEEE-754 catastrophic cancellation in x = (1 + r/12)**period caused x == 1.0 for tiny positive rates (r = 1e-16 > 0), crashing with ZeroDivisionError.",
+      "base_files_sha256": {
+        "amortization/__init__.py": "35dcde9ee7dc53c2073962bd8a7f4b09b6aa83bc68842f55b3b4173b1f0610f2",
+        "amortization/enums.py": "d971172b5f055bfee0f8eb6fa834513055c1d06b15ab103be5832d9771627376",
+        "amortization/amount.py": "ddcac4c2ba16a836d9bc8eab82c854da9cb5f45b1dad1f8c291225518c4cd56f",
+        "amortization/schedule.py": "f7fa8c3c65a2192071eed7c9c6b19dc2052a4aa78584b9b8a28a67e8dc8deb71",
+        "amortization/period.py": "5942081351c15749ca0b8ba32b0c70720530c98a0a708bc33c9076d479e8de16"
+      },
+      "head_files_sha256": {
+        "amortization/__init__.py": "35dcde9ee7dc53c2073962bd8a7f4b09b6aa83bc68842f55b3b4173b1f0610f2",
+        "amortization/enums.py": "d971172b5f055bfee0f8eb6fa834513055c1d06b15ab103be5832d9771627376",
+        "amortization/amount.py": "5660a445baeb469b73ca2d241655c64160b319e5f64c8f7ffdbf8e15c0d8a996",
+        "amortization/schedule.py": "f7fa8c3c65a2192071eed7c9c6b19dc2052a4aa78584b9b8a28a67e8dc8deb71",
+        "amortization/period.py": "5942081351c15749ca0b8ba32b0c70720530c98a0a708bc33c9076d479e8de16"
+      }
+    }
+  ]
+}
