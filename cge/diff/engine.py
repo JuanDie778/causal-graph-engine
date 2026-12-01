@@ -11,6 +11,8 @@ Compara formalmente dos estados de un sistema (`base` M_0 vs `head` M_1) y diagn
 """
 from __future__ import annotations
 
+import ast
+import copy
 import hashlib
 import json
 import math
@@ -26,13 +28,14 @@ import sympy as sp
 
 from ..audit import SystemAuditor
 from ..ingest import ASTIngestPipeline, compile_source_to_ir
-from ..ingest_adapters.engine import RepositoryCausalEngine
+from ..ingest_adapters.engine import GENERIC_PACKAGE_REPO_ID, RepositoryCausalEngine
 from ..mcp.oracle import ActorDBOracle, _looks_like_inline_code
 from ..mcp.prover import (
     _MATH_FUNC_LOCALS,
     _clean_json_val,
     _compute_leaf_bounds,
     _extract_identifiers,
+    evaluate_constraint_at_state,
     prove_on_graph,
 )
 from ..schema import CausalGraph, Edge, Node, SourceReference
@@ -208,6 +211,47 @@ def _directories_byte_identical(dir_a: Path, dir_b: Path) -> bool:
         return False
 
 
+def _changed_rel_py_files(dir_a: Path, dir_b: Path) -> Set[str]:
+    """Devuelve las rutas POSIX relativas de archivos `.py` añadidos, eliminados o modificados entre `dir_a` y `dir_b`."""
+    if not dir_a.is_dir() or not dir_b.is_dir():
+        return set()
+
+    def _collect_py(root_dir: Path) -> Dict[str, Tuple[Path, int]]:
+        out: Dict[str, Tuple[Path, int]] = {}
+        for cur_root, dirs, files in os.walk(root_dir, followlinks=False):
+            dirs[:] = sorted(
+                d for d in dirs if d not in _IGNORED_DIFF_DIRS and not _is_link_or_junction(Path(cur_root) / d)
+            )
+            for fname in sorted(files):
+                if not fname.lower().endswith(".py"):
+                    continue
+                fpath = Path(cur_root) / fname
+                if _is_link_or_junction(fpath):
+                    continue
+                rel = fpath.relative_to(root_dir).as_posix()
+                try:
+                    out[rel] = (fpath, fpath.stat().st_size)
+                except OSError:
+                    continue
+        return out
+
+    map_a = _collect_py(dir_a)
+    map_b = _collect_py(dir_b)
+    changed: Set[str] = (set(map_a.keys()) ^ set(map_b.keys()))
+    for rel in set(map_a.keys()) & set(map_b.keys()):
+        pa, sz_a = map_a[rel]
+        pb, sz_b = map_b[rel]
+        if sz_a != sz_b:
+            changed.add(rel)
+            continue
+        try:
+            if hashlib.sha256(pa.read_bytes()).digest() != hashlib.sha256(pb.read_bytes()).digest():
+                changed.add(rel)
+        except OSError:
+            changed.add(rel)
+    return changed
+
+
 def _resolve_identical_dir_mode(
     base: Union[CausalGraph, Dict[str, Any], str, Path],
     head: Union[CausalGraph, Dict[str, Any], str, Path],
@@ -286,6 +330,11 @@ def load_causal_graph(
         s = str(source).strip()
         if not s:
             raise CausalDiffError("Source string cannot be empty.")
+        if entrypoint is None and s.rfind(":") > 1 and not _looks_like_inline_code(s):
+            p_cand, fn_cand = s.rsplit(":", 1)
+            if fn_cand.isidentifier() and os.path.exists(p_cand):
+                s = p_cand
+                entrypoint = fn_cand
 
         repo_eng = RepositoryCausalEngine()
         adapter_spec = repo_eng.resolve_adapter_source(s)
@@ -299,11 +348,25 @@ def load_causal_graph(
                 sub_sel = adapter_spec["explicit_submodel"]
                 f_hint = adapter_spec["file_hint"]
                 if sub_sel is None and entrypoint:
-                    avail = adapter.list_submodels() if hasattr(adapter, "list_submodels") else []
-                    if entrypoint in avail:
-                        sub_sel = entrypoint
-                    else:
-                        f_hint = entrypoint
+                    ep_s = entrypoint.strip()
+                    if ":" in ep_s:
+                        f_part, fn_part = ep_s.rsplit(":", 1)
+                        if fn_part.isidentifier() and (
+                            f_part.lower().endswith(".py") or "/" in f_part or "\\" in f_part
+                        ):
+                            f_hint = f_hint or f_part
+                            sub_sel = fn_part
+                    if sub_sel is None:
+                        avail = adapter.list_submodels() if hasattr(adapter, "list_submodels") else []
+                        ext_obj = getattr(adapter, "extractor", None)
+                        ext_fns = getattr(ext_obj, "functions", {}) if ext_obj is not None else {}
+                        ext_qfns = getattr(ext_obj, "qualified_functions", {}) if ext_obj is not None else {}
+                        if ep_s in avail or ep_s in ext_fns or ep_s in ext_qfns:
+                            sub_sel = ep_s
+                        elif ep_s.lower().endswith(".py") or "/" in ep_s or "\\" in ep_s:
+                            f_hint = ep_s
+                        else:
+                            sub_sel = ep_s
                 g = adapter.build_causal_graph(submodel=sub_sel, file_hint=f_hint)
                 if system_id:
                     g.system_id = system_id
@@ -361,26 +424,261 @@ def _are_symbolic_exprs_equivalent(expr_a: Optional[str], expr_b: Optional[str])
         eb = sp.sympify(sb, locals=local_syms)
         if ea == eb:
             return True
-        diff = ea - eb
-        if not diff.has(sp.Piecewise, sp.Min, sp.Max):
-            simp = sp.simplify(diff)
-            if simp == 0:
-                return True
-            if simp.is_Number and abs(float(simp.evalf())) <= 1e-12:
-                return True
-        else:
-            folded = sp.simplify(sp.piecewise_fold(diff))
-            if folded == 0:
-                return True
-        # Comprobar mediante evaluación determinista en puntos de prueba si comparten exactamente los mismos símbolos
         free_syms = sorted(ea.free_symbols | eb.free_symbols, key=str)
         if not free_syms:
             return abs(float(ea.evalf()) - float(eb.evalf())) <= 1e-12
-        if bool(ea.equals(eb)):
+
+        # Falsificación numérica rápida O(|DAG|) antes de invocar simplificación simbólica costosa
+        for base_pt in (0.37, 0.83, 1.79, 3.47):
+            subs_f = {
+                sym_i: sp.Float(base_pt + 0.29 * idx_s, 30)
+                for idx_s, sym_i in enumerate(free_syms)
+            }
+            subs_f[sp.pi] = sp.pi.evalf(30)
+            try:
+                va_c = ea.xreplace(subs_f).evalf(30)
+                vb_c = eb.xreplace(subs_f).evalf(30)
+                if va_c.is_real and vb_c.is_real and va_c.is_finite and vb_c.is_finite:
+                    va_f = float(va_c)
+                    vb_f = float(vb_c)
+                    if abs(va_f - vb_f) > 1e-7 * max(1.0, abs(va_f), abs(vb_f)):
+                        return False
+            except Exception:
+                continue
+
+        diff = ea - eb
+        if not diff.has(sp.Piecewise, sp.Min, sp.Max):
+            if len(sa) + len(sb) <= 800:
+                simp = sp.simplify(diff)
+                if simp == 0:
+                    return True
+                if simp.is_Number and abs(float(simp.evalf())) <= 1e-12:
+                    return True
+        elif diff.count(sp.Piecewise) <= 3 and len(sa) + len(sb) <= 600:
+            folded = sp.simplify(sp.piecewise_fold(diff))
+            if folded == 0:
+                return True
+        if len(sa) + len(sb) <= 600 and bool(ea.equals(eb)):
             return True
     except Exception:
         return False
     return False
+
+
+def _substitute_graph_target_to_leaves(graph: CausalGraph, target_id: str) -> Optional[str]:
+    """Sustituye nodos `state` simbólicos intermedios hacia las hojas del DAG cuando no hay cajas negras."""
+    if target_id not in graph.nodes:
+        return None
+    if getattr(graph, "_blackbox_callables", None):
+        return None
+    dag = nx.DiGraph()
+    for nid in graph.nodes:
+        dag.add_node(nid)
+    for ed in graph.edges:
+        if ed.type != "empirical_data" and ed.source in graph.nodes and ed.target in graph.nodes:
+            dag.add_edge(ed.source, ed.target)
+    if not nx.is_directed_acyclic_graph(dag):
+        return None
+    cone = {target_id} | nx.ancestors(dag, target_id)
+    local_syms: Dict[str, Any] = {
+        "pi": sp.pi,
+        **_MATH_FUNC_LOCALS,
+        **{nid: (sp.pi if nid == "pi" else sp.Symbol(nid, real=True)) for nid in cone},
+    }
+    subs_map: Dict[sp.Symbol, sp.Expr] = {}
+    try:
+        for nid in nx.topological_sort(dag):
+            if nid not in cone:
+                continue
+            n_obj = graph.nodes[nid]
+            sym_n = local_syms[nid]
+            if n_obj.category in ("exogenous", "control"):
+                subs_map[sym_n] = sym_n
+            else:
+                if not n_obj.symbolic_expr:
+                    return None
+                parsed = sp.sympify(n_obj.symbolic_expr, locals=local_syms)
+                subs_map[sym_n] = parsed.xreplace(subs_map)
+        t_expr = subs_map.get(local_syms[target_id])
+        return str(t_expr) if t_expr is not None else None
+    except Exception:
+        return None
+
+
+def _are_leaf_substituted_targets_equivalent(
+    base_graph: CausalGraph,
+    head_graph: CausalGraph,
+    b_target: str,
+    h_target: str,
+) -> bool:
+    """Comprueba equivalencia simbólica exacta en términos de hojas para inmunidad ante refactorización SSA."""
+    eb = _substitute_graph_target_to_leaves(base_graph, b_target)
+    eh = _substitute_graph_target_to_leaves(head_graph, h_target)
+    if eb is None or eh is None:
+        return False
+    if eb == eh:
+        return True
+    if len(eb) > 600 or len(eh) > 600:
+        return False
+    return _are_symbolic_exprs_equivalent(eb, eh)
+
+
+def _build_domain_leaf_probes(
+    base_graph: CausalGraph,
+    head_graph: CausalGraph,
+    shared_leaves: List[str],
+) -> List[Dict[str, float]]:
+    """Construye asignaciones deterministas multi-escala, asimétricas y cercanas a frontera sobre hojas compartidas."""
+    if not shared_leaves:
+        return [{}]
+    b_map, int_doms = _compute_leaf_bounds(base_graph, shared_leaves)
+    _, h_int_doms = _compute_leaf_bounds(head_graph, shared_leaves)
+    all_int_doms = int_doms | h_int_doms
+    unclassified_set = set((base_graph.metadata or {}).get("unclassified_leaves") or []) | set(
+        (head_graph.metadata or {}).get("unclassified_leaves") or []
+    )
+
+    eff_bounds: Dict[str, Tuple[Optional[float], Optional[float]]] = {}
+    box_ranges: Dict[str, Tuple[float, float]] = {}
+    nom_p: Dict[str, float] = {}
+
+    for lid in shared_leaves:
+        nb = base_graph.nodes[lid]
+        nh = head_graph.nodes[lid]
+        bb = nb.bounds or {}
+        hb = nh.bounds or {}
+        mins = [float(x) for x in (bb.get("min"), hb.get("min")) if x is not None]
+        maxs = [float(x) for x in (bb.get("max"), hb.get("max")) if x is not None]
+        eff_lo = max(mins) if mins else None
+        eff_hi = min(maxs) if maxs else None
+        eff_bounds[lid] = (eff_lo, eff_hi)
+
+        lo_b, hi_b = b_map[lid]
+        cur = (
+            float(nb.current_value)
+            if isinstance(nb.current_value, (int, float)) and math.isfinite(float(nb.current_value))
+            else 0.5 * (lo_b + hi_b)
+        )
+        if eff_lo is not None and cur < eff_lo:
+            cur = eff_lo + (1.0 if lid in all_int_doms else 0.25)
+        if eff_hi is not None and cur > eff_hi:
+            cur = eff_hi - (1.0 if lid in all_int_doms else 0.25)
+        if nb.data_type == "boolean" or nh.data_type == "boolean":
+            cur = 1.0 if cur >= 0.5 else 0.0
+        elif lid in all_int_doms:
+            cur = float(int(round(cur)))
+        nom_p[lid] = cur
+
+        if nb.data_type == "boolean" or nh.data_type == "boolean":
+            box_ranges[lid] = (
+                eff_lo if eff_lo is not None else 0.0,
+                eff_hi if eff_hi is not None else 1.0,
+            )
+        elif lid in unclassified_set and abs(hi_b - lo_b) <= 1e-12:
+            if eff_lo is not None and eff_hi is not None and eff_hi > eff_lo:
+                lo_r, hi_r = eff_lo, eff_hi
+            elif eff_lo is not None:
+                span = max(10.0, abs(cur) * 4.0, abs(eff_lo) * 2.0)
+                lo_r, hi_r = eff_lo, max(eff_lo + 2.0, cur + span)
+            elif eff_hi is not None:
+                span = max(10.0, abs(cur) * 4.0, abs(eff_hi) * 2.0)
+                lo_r = max(1e-3, 0.05 * cur) if cur > 0.0 else (cur - span)
+                hi_r = max(lo_r + 1e-3, eff_hi)
+            else:
+                if cur > 0.0:
+                    lo_r, hi_r = max(1e-3, 0.05 * cur), max(20.0, cur * 20.0)
+                elif cur < 0.0:
+                    lo_r, hi_r = cur * 5.0, min(-1e-3, 0.1 * cur)
+                else:
+                    lo_r, hi_r = -10.0, 10.0
+            if lid in all_int_doms:
+                lo_r = float(math.ceil(lo_r))
+                hi_r = float(math.ceil(max(lo_r + 1.0, hi_r)))
+            box_ranges[lid] = (min(lo_r, hi_r), max(lo_r, hi_r))
+        else:
+            lo_r = max(lo_b, eff_lo) if eff_lo is not None else lo_b
+            hi_r = min(hi_b, eff_hi) if eff_hi is not None else hi_b
+            if hi_r < lo_r:
+                lo_r, hi_r = lo_b, hi_b
+            box_ranges[lid] = (lo_r, hi_r)
+
+    def _clamp_val(lid: str, raw_v: float) -> float:
+        eff_lo, eff_hi = eff_bounds[lid]
+        v = raw_v
+        if eff_lo is not None and v < eff_lo:
+            v = eff_lo
+        if eff_hi is not None and v > eff_hi:
+            v = eff_hi
+        if base_graph.nodes[lid].data_type == "boolean" or head_graph.nodes[lid].data_type == "boolean":
+            return 1.0 if v >= 0.5 else 0.0
+        if lid in all_int_doms:
+            iv = float(int(round(v)))
+            if eff_lo is not None and iv < eff_lo:
+                iv = float(math.ceil(eff_lo))
+            if eff_hi is not None and iv > eff_hi:
+                iv = float(math.floor(eff_hi))
+            return iv
+        return float(v)
+
+    probes: List[Dict[str, float]] = [dict(nom_p)]
+    probes.append({lid: _clamp_val(lid, box_ranges[lid][0]) for lid in shared_leaves})
+    probes.append({lid: _clamp_val(lid, box_ranges[lid][1]) for lid in shared_leaves})
+
+    for frac in (0.13, 0.29, 0.51, 0.73, 0.89):
+        pt_f: Dict[str, float] = {}
+        for idx_l, lid in enumerate(shared_leaves):
+            lo_l, hi_l = box_ranges[lid]
+            u_l = ((frac + 0.29 * idx_l) % 0.88) + 0.06
+            pt_f[lid] = _clamp_val(lid, lo_l + u_l * (hi_l - lo_l))
+        probes.append(pt_f)
+
+    if any(lid in unclassified_set for lid in shared_leaves):
+        scale_banks = (
+            (0.07, 0.19, 0.43),
+            (0.37, 1.73, 0.61),
+            (2.7, 7.9, 4.3),
+            (19.0, 61.0, 31.0),
+            (250.0, 830.0, 410.0),
+            (25000.0, 65000.0, 42000.0),
+        )
+        for bank in scale_banks:
+            pt_s: Dict[str, float] = {}
+            for idx_l, lid in enumerate(shared_leaves):
+                if lid not in unclassified_set:
+                    pt_s[lid] = nom_p[lid]
+                    continue
+                mult = bank[idx_l % len(bank)]
+                anchor = nom_p[lid] if abs(nom_p[lid]) > 1e-9 else 1.0
+                pt_s[lid] = _clamp_val(lid, anchor * mult)
+            probes.append(pt_s)
+
+    for lid in shared_leaves:
+        if lid in all_int_doms:
+            continue
+        eff_lo, eff_hi = eff_bounds[lid]
+        if eff_lo is not None and math.isfinite(eff_lo):
+            for eps in (1e-16, 1e-12, 1e-8):
+                cand_v = eff_lo + eps
+                if eff_hi is None or cand_v <= eff_hi:
+                    pt_eps = dict(nom_p)
+                    pt_eps[lid] = cand_v
+                    probes.append(pt_eps)
+        if eff_hi is not None and math.isfinite(eff_hi):
+            for eps in (1e-12, 1e-8):
+                cand_v = eff_hi - eps
+                if eff_lo is None or cand_v >= eff_lo:
+                    pt_eps = dict(nom_p)
+                    pt_eps[lid] = cand_v
+                    probes.append(pt_eps)
+
+    deduped: List[Dict[str, float]] = []
+    seen_keys: Set[Tuple[Tuple[str, float], ...]] = set()
+    for p in probes:
+        key = tuple((k, p[k]) for k in shared_leaves)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            deduped.append(p)
+    return deduped
 
 
 def _analyze_static_cycles(graph: CausalGraph) -> List[Dict[str, Any]]:
@@ -779,18 +1077,209 @@ class CausalDiffEngine:
         ):
             return None
         adapter_b = repo_eng.get_adapter(spec_b["repo_id"], str(spec_b["repo_dir"]))
-        adapter_h = repo_eng.get_adapter(spec_h["repo_id"], str(spec_h["repo_dir"]))
+        try:
+            adapter_h = repo_eng.get_adapter(spec_h["repo_id"], str(spec_h["repo_dir"]))
+        except SyntaxError:
+            adapter_h = None
         avail_subs_b = adapter_b.list_submodels() if (adapter_b and hasattr(adapter_b, "list_submodels")) else []
         avail_subs_h = adapter_h.list_submodels() if (adapter_h and hasattr(adapter_h, "list_submodels")) else []
         shared_subs = [s for s in avail_subs_b if s in avail_subs_h]
-        if len(shared_subs) <= 1:
+
+        is_zero_cfg_generic = bool(
+            adapter_b is not None
+            and spec_b.get("repo_id") == GENERIC_PACKAGE_REPO_ID
+            and spec_h.get("repo_id") == GENERIC_PACKAGE_REPO_ID
+            and getattr(adapter_b, "sidecar", None) is None
+            and (adapter_h is None or getattr(adapter_h, "sidecar", None) is None)
+        )
+
+        if not is_zero_cfg_generic:
+            if len(shared_subs) <= 1:
+                return None
+            pairs: List[Tuple[str, CausalGraph, CausalGraph]] = []
+            for sub_name in shared_subs:
+                gb_sub = load_causal_graph(base, entrypoint=sub_name)
+                gh_sub = load_causal_graph(head, entrypoint=sub_name)
+                pairs.append((sub_name, gb_sub, gh_sub))
+            return pairs
+
+        dir_b = Path(spec_b["repo_dir"])
+        dir_h = Path(spec_h["repo_dir"])
+        changed_py = _changed_rel_py_files(dir_b, dir_h)
+        ext_b = getattr(adapter_b, "extractor", None)
+        ext_h = getattr(adapter_h, "extractor", None)
+        fns_b = getattr(ext_b, "functions", {}) if ext_b is not None else {}
+        fns_h = getattr(ext_h, "functions", {}) if ext_h is not None else {}
+
+        def _norm_fn_rel(raw_rel: Any, root_d: Path) -> str:
+            norm = str(raw_rel or "").replace("\\", "/").lstrip("./")
+            pref = f"{root_d.name}/"
+            if norm.startswith(pref) and not (root_d / norm).exists():
+                return norm[len(pref):]
+            return norm
+
+        syntax_broken_rel_files: Set[str] = set()
+        for rel_p in changed_py:
+            hp = dir_h / rel_p
+            if hp.is_file():
+                try:
+                    ast.parse(hp.read_text(encoding="utf-8", errors="replace"), filename=str(hp))
+                except SyntaxError:
+                    syntax_broken_rel_files.add(rel_p)
+
+        # Propagación exacta del cono de cambio AST (constantes usadas + cuerpos AST + llamadores transitivos)
+        init_changed = any(p.endswith("__init__.py") for p in changed_py)
+        dc_changed = getattr(adapter_b, "_dataclass_defaults", {}) != getattr(adapter_h, "_dataclass_defaults", {})
+        body_modified_fns: Set[str] = set()
+        const_modified_fns: Set[str] = set()
+        for fn_n in set(fns_b.keys()) & set(fns_h.keys()):
+            sb_fn = fns_b[fn_n]
+            sh_fn = fns_h[fn_n]
+            rel_b = _norm_fn_rel(getattr(sb_fn, "rel_file", ""), dir_b)
+            if rel_b not in changed_py:
+                continue
+            if ast.dump(sb_fn.ast_node, include_attributes=False) != ast.dump(
+                sh_fn.ast_node, include_attributes=False
+            ):
+                body_modified_fns.add(fn_n)
+                continue
+            cb_map = getattr(sb_fn, "module_constants", {}) or {}
+            ch_map = getattr(sh_fn, "module_constants", {}) or {}
+            diff_consts = {
+                k_c for k_c in (set(cb_map) | set(ch_map)) - {"__all__", "__doc__"}
+                if type(cb_map.get(k_c)) is not type(ch_map.get(k_c))
+                or repr(cb_map.get(k_c)) != repr(ch_map.get(k_c))
+            }
+            if diff_consts and any(
+                isinstance(n_id, ast.Name) and n_id.id in diff_consts
+                for n_id in ast.walk(sb_fn.ast_node)
+            ):
+                const_modified_fns.add(fn_n)
+
+        affected_fns: Set[str] = set()
+        if init_changed or dc_changed:
+            affected_fns = set(fns_b.keys()) | set(fns_h.keys())
+        else:
+            affected_fns = set(body_modified_fns) | set(const_modified_fns) | (set(fns_b.keys()) ^ set(fns_h.keys()))
+
+            for fn_n, sb_fn in fns_b.items():
+                rel_b = _norm_fn_rel(getattr(sb_fn, "rel_file", ""), dir_b)
+                if rel_b in syntax_broken_rel_files:
+                    affected_fns.add(fn_n)
+
+            # Cierre transitivo hacia llamadores en ambos grafos de llamadas estáticos
+            callers_of: Dict[str, Set[str]] = {}
+            for fn_map in (fns_b, fns_h):
+                known_names = set(fn_map.keys())
+                for caller_n, caller_sp in fn_map.items():
+                    aliases = getattr(caller_sp, "fn_aliases", {}) or {}
+                    for sub_node in ast.walk(caller_sp.ast_node):
+                        if not isinstance(sub_node, ast.Call):
+                            continue
+                        callee_n: Optional[str] = None
+                        if isinstance(sub_node.func, ast.Name):
+                            callee_n = aliases.get(sub_node.func.id, sub_node.func.id)
+                        elif isinstance(sub_node.func, ast.Attribute):
+                            callee_n = sub_node.func.attr
+                        if callee_n and callee_n in known_names and callee_n != caller_n:
+                            callers_of.setdefault(callee_n, set()).add(caller_n)
+
+            worklist = list(affected_fns)
+            is_large_pkg = len(fns_b) > 25
+            while worklist:
+                cur_fn = worklist.pop()
+                if is_large_pkg:
+                    sp_cur = fns_b.get(cur_fn)
+                    if (
+                        sp_cur is not None
+                        and not cur_fn.startswith("_")
+                        and adapter_b._has_value_return(sp_cur.ast_node)
+                    ):
+                        # En librerías científicas masivas (>25 funciones), auditar directamente la función pública
+                        # modificada evita recompilar decenas de dispatchers aguas arriba innecesariamente.
+                        continue
+                for parent_fn in callers_of.get(cur_fn, ()):
+                    if parent_fn not in affected_fns:
+                        affected_fns.add(parent_fn)
+                        worklist.append(parent_fn)
+
+        direct_changed_fns: List[str] = []
+        for fn_name, spec_fn in fns_b.items():
+            if fn_name.startswith("_") or not adapter_b._has_value_return(spec_fn.ast_node):
+                continue
+            rel_f = _norm_fn_rel(getattr(spec_fn, "rel_file", ""), dir_b)
+            if (
+                rel_f in changed_py
+                and fn_name in affected_fns
+                and (fn_name in fns_h or rel_f in syntax_broken_rel_files)
+            ):
+                direct_changed_fns.append(fn_name)
+
+        if changed_py and affected_fns:
+            candidate_subs = list(
+                dict.fromkeys(direct_changed_fns + [s for s in shared_subs if s in affected_fns])
+            )
+        elif changed_py and not affected_fns:
+            # Solo comentarios o formato cambiaron: validar un único submodelo compilable representativo
+            candidate_subs = list(dict.fromkeys(shared_subs[:3] + [
+                fn_n for fn_n, sp_f in fns_b.items()
+                if not fn_n.startswith("_")
+                and adapter_b._has_value_return(sp_f.ast_node)
+                and _norm_fn_rel(getattr(sp_f, "rel_file", ""), dir_b) in changed_py
+                and fn_n in fns_h
+            ][:2]))
+        else:
+            candidate_subs = list(shared_subs)
+
+        if len(shared_subs) <= 1 and len(candidate_subs) <= 1 and candidate_subs == shared_subs:
             return None
-        pairs: List[Tuple[str, CausalGraph, CausalGraph]] = []
-        for sub_name in shared_subs:
-            gb_sub = load_causal_graph(base, entrypoint=sub_name)
-            gh_sub = load_causal_graph(head, entrypoint=sub_name)
-            pairs.append((sub_name, gb_sub, gh_sub))
-        return pairs
+
+        if len(fns_b) > 25 and len(candidate_subs) > 3:
+            direct_changed_set = set(direct_changed_fns)
+
+            def _sub_cost(fn_id: str) -> Tuple[int, int, int]:
+                if fn_id in body_modified_fns or fn_id in const_modified_fns:
+                    prio = 0
+                elif fn_id in direct_changed_set:
+                    prio = 1
+                else:
+                    prio = 2
+                sp_f = fns_b.get(fn_id)
+                if sp_f is None:
+                    return (prio, 99, 99)
+                defs_f = getattr(sp_f, "defaults", {}) or {}
+                none_cnt = sum(1 for v_d in defs_f.values() if v_d is None)
+                return (prio, none_cnt, len(getattr(sp_f, "params", ())))
+
+            candidate_subs = sorted(candidate_subs, key=_sub_cost)
+
+        zc_pairs: List[Tuple[str, CausalGraph, CausalGraph]] = []
+        for sub_name in candidate_subs:
+            try:
+                gb_sub = load_causal_graph(base, entrypoint=sub_name)
+            except CausalDiffError:
+                continue
+            try:
+                gh_sub = load_causal_graph(head, entrypoint=sub_name)
+            except CausalDiffError as exc_h:
+                gh_sub = copy.deepcopy(gb_sub)
+                b_tgt, _ = self._oracle._resolve_target_id(gb_sub, None)
+                deg_nid = b_tgt or (next(iter(gh_sub.nodes.keys())) if gh_sub.nodes else None)
+                reason_s = f"Submodel '{sub_name}' failed causal compilation in head: {exc_h}"
+                if deg_nid and deg_nid in gh_sub.nodes:
+                    gh_sub.nodes[deg_nid].fidelity = {"verified": False, "reason": reason_s}
+                    gh_sub.metadata = dict(gh_sub.metadata or {})
+                    gh_sub.metadata["fidelity_report"] = {
+                        "unverified_nodes": [deg_nid],
+                        "unverified_reasons": {deg_nid: reason_s},
+                    }
+            zc_pairs.append((sub_name, gb_sub, gh_sub))
+            if changed_py and not affected_fns and len(zc_pairs) >= 1:
+                break
+            if len(fns_b) > 25 and len(zc_pairs) >= 5:
+                break
+
+        return zc_pairs if zc_pairs else None
 
     @staticmethod
     def _has_any_structural_change(sdiff: Dict[str, Any]) -> bool:
@@ -935,6 +1424,7 @@ class CausalDiffEngine:
                 (sub_n, gb_s, gh_s)
                 for sub_n, gb_s, gh_s in submodel_pairs
                 if self._has_any_structural_change(self._compute_structural_diff(gb_s, gh_s))
+                or bool(self._compute_epistemic_diff(gb_s, gh_s)["newly_unverified_nodes"])
                 or str((gb_s.metadata or {}).get("sense", "max")).lower()
                 != str((gh_s.metadata or {}).get("sense", "max")).lower()
             ]
@@ -948,8 +1438,14 @@ class CausalDiffEngine:
                 ]
                 return self._merge_submodel_reports(sub_reps, git_metadata=git_metadata)
 
-        base_graph = load_causal_graph(base, entrypoint=entrypoint)
-        head_graph = base_graph if same_dir_identity else load_causal_graph(head, entrypoint=entrypoint)
+        try:
+            base_graph = load_causal_graph(base, entrypoint=entrypoint)
+            head_graph = base_graph if same_dir_identity else load_causal_graph(head, entrypoint=entrypoint)
+        except CausalDiffError:
+            if submodel_pairs:
+                _, base_graph, head_graph = submodel_pairs[0]
+            else:
+                raise
 
         diagnostics: List[Dict[str, Any]] = []
         invariant_regressions: List[Dict[str, Any]] = []
@@ -1253,29 +1749,7 @@ class CausalDiffEngine:
                 if base_graph.nodes[lid].category in ("exogenous", "control")
                 and head_graph.nodes[lid].category in ("exogenous", "control")
             )
-            b_map, int_doms = _compute_leaf_bounds(base_graph, shared_leaves)
-            leaf_probes: List[Dict[str, float]] = []
-            nom_p = {
-                lid: float(
-                    base_graph.nodes[lid].current_value
-                    if isinstance(base_graph.nodes[lid].current_value, (int, float))
-                    else 0.5 * (b_map[lid][0] + b_map[lid][1])
-                )
-                for lid in shared_leaves
-            }
-            leaf_probes.append(nom_p)
-            if shared_leaves:
-                leaf_probes.append({lid: b_map[lid][0] for lid in shared_leaves})
-                leaf_probes.append({lid: b_map[lid][1] for lid in shared_leaves})
-                for frac in (0.23, 0.5, 0.77):
-                    pt_f: Dict[str, float] = {}
-                    for idx_l, lid in enumerate(shared_leaves):
-                        lo_l, hi_l = b_map[lid]
-                        u_l = ((frac + 0.17 * idx_l) % 0.94) + 0.03
-                        v_l = lo_l + u_l * (hi_l - lo_l)
-                        pt_f[lid] = float(int(round(v_l))) if lid in int_doms else v_l
-                    leaf_probes.append(pt_f)
-
+            leaf_probes = _build_domain_leaf_probes(base_graph, head_graph, shared_leaves)
             dag_b, _, _, fns_b = self._oracle._compile_graph_mechanisms(base_graph)
             probe_states = []
             if nx.is_directed_acyclic_graph(dag_b):
@@ -1377,28 +1851,7 @@ class CausalDiffEngine:
                             if base_graph.nodes[lid].category in ("exogenous", "control")
                             and head_graph.nodes[lid].category in ("exogenous", "control")
                         )
-                        b_map, int_doms = _compute_leaf_bounds(base_graph, shared_leaves)
-                        leaf_probes: List[Dict[str, float]] = [
-                            {
-                                lid: float(
-                                    base_graph.nodes[lid].current_value
-                                    if isinstance(base_graph.nodes[lid].current_value, (int, float))
-                                    else 0.5 * (b_map[lid][0] + b_map[lid][1])
-                                )
-                                for lid in shared_leaves
-                            }
-                        ]
-                        if shared_leaves:
-                            leaf_probes.append({lid: b_map[lid][0] for lid in shared_leaves})
-                            leaf_probes.append({lid: b_map[lid][1] for lid in shared_leaves})
-                            for frac in (0.23, 0.5, 0.77):
-                                pt_f = {}
-                                for idx_l, lid in enumerate(shared_leaves):
-                                    lo_l, hi_l = b_map[lid]
-                                    u_l = ((frac + 0.17 * idx_l) % 0.94) + 0.03
-                                    v_l = lo_l + u_l * (hi_l - lo_l)
-                                    pt_f[lid] = float(int(round(v_l))) if lid in int_doms else v_l
-                                leaf_probes.append(pt_f)
+                        leaf_probes = _build_domain_leaf_probes(base_graph, head_graph, shared_leaves)
                         dag_b, _, _, fns_b = self._oracle._compile_graph_mechanisms(base_graph)
                         cached_bb_probes = []
                         if nx.is_directed_acyclic_graph(dag_b):
@@ -1757,6 +2210,162 @@ class CausalDiffEngine:
                         f"Normative documentation vs code discrepancy introduced on actor '{d_item.get('node')}'.",
                     ),
                 })
+
+        # 6. Contratos funcionales Zero-Config (P5 sin sidecar y sin palancas `control`):
+        #    auditar relajación de precondiciones AST, singularidades introducidas y deriva matemática del target.
+        is_zero_cfg_functional = (
+            bool((base_graph.metadata or {}).get("generic_package_adapter"))
+            and bool((head_graph.metadata or {}).get("generic_package_adapter"))
+            and not bool((base_graph.metadata or {}).get("sidecar_loaded"))
+            and not bool((head_graph.metadata or {}).get("sidecar_loaded"))
+            and not any(n.category == "control" for n in base_graph.nodes.values())
+            and not any(n.category == "control" for n in head_graph.nodes.values())
+        )
+        if is_zero_cfg_functional:
+            shared_exo_leaves = sorted(
+                lid
+                for lid in (set(base_graph.nodes.keys()) & set(head_graph.nodes.keys()))
+                if base_graph.nodes[lid].category == "exogenous"
+                and head_graph.nodes[lid].category == "exogenous"
+            )
+            for lid in shared_exo_leaves:
+                nb_l = base_graph.nodes[lid]
+                nh_l = head_graph.nodes[lid]
+                b_bnds = nb_l.bounds or {}
+                h_bnds = nh_l.bounds or {}
+                b_min, b_max = b_bnds.get("min"), b_bnds.get("max")
+                h_min, h_max = h_bnds.get("min"), h_bnds.get("max")
+                min_rel = (b_min is not None) and (h_min is None or float(h_min) < float(b_min) - 1e-9)
+                max_rel = (b_max is not None) and (h_max is None or float(h_max) > float(b_max) + 1e-9)
+                if min_rel or max_rel:
+                    regressions.append({
+                        "code": "PRECONDITION_BOUNDS_WEAKENED",
+                        "category": "invariant_regression",
+                        "severity": "critical",
+                        "node": lid,
+                        "base_bounds": b_bnds,
+                        "head_bounds": h_bnds,
+                        "reason": (
+                            f"Input precondition bounds on parameter '{lid}' were relaxed or removed "
+                            f"from {b_bnds} in base to {h_bnds} in head."
+                        ),
+                    })
+
+            if base_is_dag and head_is_dag and base_graph.nodes and head_graph.nodes:
+                b_target, _ = self._oracle._resolve_target_id(base_graph, None)
+                h_target, _ = self._oracle._resolve_target_id(head_graph, None)
+                if b_target is not None and h_target is not None and b_target == h_target:
+                    sym_leaf_eq = _are_leaf_substituted_targets_equivalent(
+                        base_graph, head_graph, b_target, h_target
+                    )
+                    leaf_probes = _build_domain_leaf_probes(base_graph, head_graph, shared_exo_leaves)
+                    dag_b, _, _, fns_b = self._oracle._compile_graph_mechanisms(base_graph)
+                    dag_h, _, _, fns_h = self._oracle._compile_graph_mechanisms(head_graph)
+
+                    b_hard_constrs = [c for c in base_graph.constraints.values() if c.type == "hard"]
+                    h_hard_constrs = [c for c in head_graph.constraints.values() if c.type == "hard"]
+                    leaf_set = set(shared_exo_leaves)
+                    h_leaf_constrs = [
+                        c for c in h_hard_constrs if set(_extract_identifiers(c.expression)).issubset(leaf_set)
+                    ]
+
+                    singularity_witness: Optional[Dict[str, Any]] = None
+                    drift_witness: Optional[Dict[str, Any]] = None
+
+                    for lp in leaf_probes:
+                        in_box = True
+                        for lid, lv in lp.items():
+                            for g_chk in (base_graph, head_graph):
+                                bc = g_chk.nodes[lid].bounds or {}
+                                if bc.get("min") is not None and lv < float(bc["min"]) - 1e-12:
+                                    in_box = False
+                                    break
+                                if bc.get("max") is not None and lv > float(bc["max"]) + 1e-12:
+                                    in_box = False
+                                    break
+                            if not in_box:
+                                break
+                        if not in_box:
+                            continue
+
+                        if any(not evaluate_constraint_at_state(c.expression, lp, tol=1e-9)[0] for c in h_leaf_constrs):
+                            continue
+
+                        try:
+                            st_b = self._oracle._evaluate_forward_with_do(base_graph, dag_b, fns_b, interventions=lp)
+                            vb = float(st_b[b_target])
+                        except Exception:
+                            continue
+                        if not math.isfinite(vb):
+                            continue
+                        if any(not evaluate_constraint_at_state(c.expression, st_b, tol=1e-7)[0] for c in b_hard_constrs):
+                            continue
+
+                        try:
+                            st_h = self._oracle._evaluate_forward_with_do(head_graph, dag_h, fns_h, interventions=lp)
+                            vh = float(st_h[h_target])
+                        except Exception as exc_h:
+                            if isinstance(exc_h, ArithmeticError) or "domain" in str(exc_h).lower():
+                                if singularity_witness is None:
+                                    singularity_witness = {
+                                        "args": dict(lp),
+                                        "base_value": round(vb, 8),
+                                        "head_error": f"{type(exc_h).__name__}: {exc_h}",
+                                    }
+                            continue
+
+                        if any(
+                            c.id not in base_graph.constraints
+                            and not evaluate_constraint_at_state(c.expression, st_h, tol=1e-7)[0]
+                            for c in h_hard_constrs
+                        ):
+                            continue
+
+                        if not math.isfinite(vh):
+                            if singularity_witness is None:
+                                singularity_witness = {
+                                    "args": dict(lp),
+                                    "base_value": round(vb, 8),
+                                    "head_value": str(vh),
+                                }
+                            continue
+
+                        if not sym_leaf_eq and abs(vh - vb) > 1e-6 * max(1.0, abs(vb), abs(vh)):
+                            rel_d = abs(vh - vb) / max(1.0, abs(vb))
+                            if drift_witness is None or rel_d > float(drift_witness.get("relative_delta", 0.0)):
+                                drift_witness = {
+                                    "args": {k_p: round(v_p, 8) for k_p, v_p in lp.items()},
+                                    "base_value": round(vb, 8),
+                                    "head_value": round(vh, 8),
+                                    "abs_delta": round(abs(vh - vb), 8),
+                                    "relative_delta": round(rel_d, 8),
+                                }
+
+                    if singularity_witness is not None:
+                        regressions.append({
+                            "code": "DOMAIN_SINGULARITY_INTRODUCED",
+                            "category": "invariant_regression",
+                            "severity": "critical",
+                            "node": h_target,
+                            "witness": singularity_witness,
+                            "reason": (
+                                f"Target mechanism '{h_target}' introduced an unguarded numerical singularity "
+                                f"in head where base evaluates finitely ({singularity_witness})."
+                            ),
+                        })
+                    if drift_witness is not None:
+                        regressions.append({
+                            "code": "MECHANISM_OUTPUT_DRIFT",
+                            "category": "invariant_regression",
+                            "severity": "critical",
+                            "node": h_target,
+                            "witness": drift_witness,
+                            "reason": (
+                                f"Zero-Config mechanism '{h_target}' diverges mathematically between base "
+                                f"({drift_witness['base_value']}) and head ({drift_witness['head_value']}) "
+                                f"at admissible input {drift_witness['args']}."
+                            ),
+                        })
 
         return regressions, fixed
 
