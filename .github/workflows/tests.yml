@@ -31,7 +31,10 @@ jobs:
       - run: python -m pip install -e ".[dev]"
       - run: make lint
       - run: make verify-baseline
-      - run: make verify-field-corpus
+      - name: Verify Field Bench Ground Truth & Frozen Corpus
+        run: |
+          python -B benchmark/field_bench/ground_truth.py --verify
+          python -B benchmark/field_bench/freeze_corpus.py --verify
 
   test-fast:
     name: Fast Suite (${{ matrix.os }})
