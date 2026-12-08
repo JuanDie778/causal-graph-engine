@@ -30,7 +30,15 @@ import anyio
 import pytest
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from benchmark.field_bench.agent_runner import build_system_prompt
+from benchmark.field_bench import e2_report
+from benchmark.field_bench.agent_runner import (
+    DEFAULT_E2_MCP_TOOLS,
+    RunnerConfig,
+    _build_arg_parser,
+    build_system_prompt,
+    extract_formal_seals_from_mcp_result,
+    resolve_effective_mcp_tools,
+)
 from benchmark.field_bench.corpus_registry import FROZEN_CORPUS_BY_ID
 from benchmark.field_bench.freeze_corpus import verify_corpus
 from benchmark.field_bench.llm_clients import (
@@ -666,21 +674,34 @@ class TestMCPSchemaAndInstructionCompaction:
             gc = GeminiLLMClient(api_key="AIzaFakeKey12345678901234567890")
             oc = OpenAICompatibleLLMClient(api_key="sk-fakekey12345678901234567890")
             ac = AnthropicLLMClient(api_key="sk-ant-fakekey12345678901234567890")
+            t1_default_e2 = [t for t in t1 if t.name in DEFAULT_E2_MCP_TOOLS or not t.name.startswith("cge_")]
             try:
                 for label, ser_fn in (
                     ("gemini", gc._serialize_tools),
                     ("openai", oc._serialize_tools),
                     ("anthropic", ac._serialize_tools),
                 ):
-                    wire_a0 = len(p0) + len(json.dumps(ser_fn(t0), separators=(",", ":")))
-                    wire_a1 = len(p1) + len(json.dumps(ser_fn(t1), separators=(",", ":")))
-                    delta = wire_a1 - wire_a0
-                    reduction = 1.0 - (delta / PRE_F3_5_GEMINI_OVERHEAD_CHARS)
-                    assert reduction >= 0.55, (
-                        f"{label} overhead delta={delta} chars achieved only {reduction:.1%} reduction (< 55%)"
+                    tools_bytes_a0 = len(json.dumps(ser_fn(t0), separators=(",", ":")))
+                    tools_bytes_5 = len(json.dumps(ser_fn(t1), separators=(",", ":")))
+                    tools_bytes_4 = len(json.dumps(ser_fn(t1_default_e2), separators=(",", ":")))
+                    wire_a0 = len(p0) + tools_bytes_a0
+                    wire_a1_5 = len(p1) + tools_bytes_5
+                    wire_a1_4 = len(p1) + tools_bytes_4
+                    delta_5 = wire_a1_5 - wire_a0
+                    delta_4 = wire_a1_4 - wire_a0
+                    reduction_5 = 1.0 - (delta_5 / PRE_F3_5_GEMINI_OVERHEAD_CHARS)
+                    reduction_4 = 1.0 - (delta_4 / PRE_F3_5_GEMINI_OVERHEAD_CHARS)
+                    assert reduction_5 >= 0.52, (
+                        f"{label} 5-tool overhead delta={delta_5} chars achieved only {reduction_5:.1%} reduction"
                     )
+                    assert reduction_4 >= 0.64, (
+                        f"{label} default 4-tool E2 overhead delta={delta_4} chars achieved only {reduction_4:.1%} reduction (< 64%)"
+                    )
+                    # Dropping 15-param cge_audit_regimes saves >= 30% of MCP tool-schema wire bytes per turn
+                    schema_savings_4_vs_5 = 1.0 - ((tools_bytes_4 - tools_bytes_a0) / (tools_bytes_5 - tools_bytes_a0))
+                    assert schema_savings_4_vs_5 >= 0.30
                     if label in ("gemini", "anthropic"):
-                        assert delta < 3500, f"{label} wire delta={delta} >= 3500 chars"
+                        assert delta_4 < 3000, f"{label} default 4-tool wire delta={delta_4} >= 3000 chars"
 
                 # Verify `additionalProperties` survived on `cge_do.interventions` and `cge_solve.control_bounds`
                 g_decls = {d["name"]: d for d in gc._serialize_tools(t1)[0]["functionDeclarations"]}
@@ -720,3 +741,138 @@ class TestMCPSchemaAndInstructionCompaction:
         # Frozen corpus remains 100% untouched (184/184 SHA-256, zero .pyc)
         ok_corpus, corpus_errs = verify_corpus(REPOS_ROOT)
         assert ok_corpus, f"Frozen corpus modified: {corpus_errs}"
+
+
+class TestOracleFirstPromptDefaultQuartetAndFormalSeals:
+    def test_default_e2_mcp_quartet_and_all_override_resolution(self) -> None:
+        cfg_default = RunnerConfig()
+        assert cfg_default.mcp_tools == DEFAULT_E2_MCP_TOOLS == ("cge_trace", "cge_do", "cge_solve", "cge_prove")
+        assert resolve_effective_mcp_tools(cfg_default.mcp_tools) == DEFAULT_E2_MCP_TOOLS
+        assert resolve_effective_mcp_tools(("all",)) is None
+        assert resolve_effective_mcp_tools(("ALL",)) is None
+        assert resolve_effective_mcp_tools(None) is None
+        with pytest.raises(ValueError, match="Cannot combine 'all'"):
+            resolve_effective_mcp_tools(("all", "cge_trace"))
+
+        parser = _build_arg_parser()
+        args_def = parser.parse_args([])
+        assert tuple(args_def.mcp_tools) == DEFAULT_E2_MCP_TOOLS
+        args_all = parser.parse_args(["--mcp-tools", "all"])
+        assert resolve_effective_mcp_tools(args_all.mcp_tools) is None
+        args_sub = parser.parse_args(["--mcp-tools", "cge_trace", "cge_do"])
+        assert resolve_effective_mcp_tools(args_sub.mcp_tools) == ("cge_trace", "cge_do")
+
+    def test_formal_seal_extraction_and_descriptive_e2_report_aggregation(self) -> None:
+        assert extract_formal_seals_from_mcp_result({"status": "OK", "seal": "PROVEN"}) == ["PROVEN"]
+        assert extract_formal_seals_from_mcp_result(
+            {"status": "OPTIMAL", "certificate_status": "CERTIFIED_OPTIMAL", "seal": "PROVEN"}
+        ) == ["PROVEN", "CERTIFIED_OPTIMAL"]
+        assert extract_formal_seals_from_mcp_result(
+            {"status": "INFEASIBLE_CERTIFIED", "certificate_status": "INFEASIBLE_CERTIFIED", "seal": "PROVEN"}
+        ) == ["PROVEN", "INFEASIBLE_CERTIFIED"]
+        assert extract_formal_seals_from_mcp_result({"status": "OK", "seal": "SAMPLED_VERIFIED"}) == [
+            "SAMPLED_VERIFIED"
+        ]
+        # Error payloads and UNSUPPORTED seals must NEVER count as formal certification
+        assert extract_formal_seals_from_mcp_result(
+            {"status": "ERROR", "error_code": "UNKNOWN_ACTOR", "seal": "PROVEN"}
+        ) == []
+        assert extract_formal_seals_from_mcp_result({"status": "UNSUPPORTED", "seal": "UNSUPPORTED"}) == []
+
+        synthetic_traces = [
+            {
+                "arm": "A0",
+                "rep": 1,
+                "task_id": "T1",
+                "repo_id": "stockpyl",
+                "question_type": "Q2",
+                "split": "public",
+                "score": 1.0,
+                "status": "PASSED",
+                "false_confidence": False,
+                "tokens_input": 1000,
+                "tokens_output": 200,
+                "tokens_thinking": 300,
+                "tokens_total": 1500,
+                "oracle_seals_observed": [],
+                "primary_oracle_seal": None,
+            },
+            {
+                "arm": "A0",
+                "rep": 1,
+                "task_id": "T2",
+                "repo_id": "fluids",
+                "question_type": "Q5",
+                "split": "public",
+                "score": 0.0,
+                "status": "FALSE_CONFIDENCE",
+                "false_confidence": True,
+                "tokens_input": 1200,
+                "tokens_output": 200,
+                "tokens_thinking": 400,
+                "tokens_total": 1800,
+                "oracle_seals_observed": [],
+                "primary_oracle_seal": None,
+            },
+            {
+                "arm": "A1",
+                "rep": 1,
+                "task_id": "T1",
+                "repo_id": "stockpyl",
+                "question_type": "Q2",
+                "split": "public",
+                "score": 1.0,
+                "status": "PASSED",
+                "false_confidence": False,
+                "tokens_input": 1100,
+                "tokens_output": 180,
+                "tokens_thinking": 220,
+                "tokens_total": 1500,
+                "oracle_seals_observed": ["PROVEN"],
+                "primary_oracle_seal": "PROVEN",
+            },
+            {
+                "arm": "A1",
+                "rep": 1,
+                "task_id": "T2",
+                "repo_id": "fluids",
+                "question_type": "Q5",
+                "split": "public",
+                "score": 1.0,
+                "status": "PASSED",
+                "false_confidence": False,
+                "tokens_input": 1300,
+                "tokens_output": 200,
+                "tokens_thinking": 200,
+                "tokens_total": 1700,
+                "oracle_seals_observed": ["PROVEN", "CERTIFIED_OPTIMAL"],
+                "primary_oracle_seal": "CERTIFIED_OPTIMAL",
+            },
+        ]
+
+        summary = e2_report.build_e2_summary(synthetic_traces, e1_coverage_path=None)
+        fc_a0 = summary["arms"]["A0"]["operational"]["formal_certification"]
+        fc_a1 = summary["arms"]["A1"]["operational"]["formal_certification"]
+
+        assert fc_a0["is_descriptive_only"] is True
+        assert fc_a0["deductive_backed_rate"] == 0.0
+        assert fc_a0["correct_deductive_share"] == 0.0
+
+        assert fc_a1["deductive_backed_count"] == 2
+        assert fc_a1["deductive_backed_rate"] == 1.0
+        assert fc_a1["formal_backed_rate"] == 1.0
+        assert fc_a1["correct_deductive_share"] == 1.0
+        assert fc_a1["seal_task_counts"]["PROVEN"] == 2
+        assert fc_a1["seal_task_counts"]["CERTIFIED_OPTIMAL"] == 1
+        assert fc_a1["primary_seal_counts"]["PROVEN"] == 1
+        assert fc_a1["primary_seal_counts"]["CERTIFIED_OPTIMAL"] == 1
+
+        # Pre-registered hypotheses H1-H3 remain purely accuracy/FC/tokens-driven
+        assert summary["hypotheses"]["H1"]["status"] == "PASS"
+        assert summary["hypotheses"]["H2"]["status"] == "PASS"
+        assert summary["hypotheses"]["H3"]["status"] == "PASS"
+
+        md = e2_report.render_markdown_report(summary)
+        assert "## Formal Certification & Epistemic Provenance (Descriptive)" in md
+        assert "`CERTIFIED_OPTIMAL` (task rate / count)" in md
+        assert "Share of Correct Answers with Deductive Proof" in md

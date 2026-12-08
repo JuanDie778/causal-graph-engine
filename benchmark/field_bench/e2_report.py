@@ -45,6 +45,21 @@ DEFAULT_E1_COVERAGE_PATH = FIELD_BENCH_DIR / "results" / "e1_coverage_v2.json"
 
 CORE_QUESTION_TYPES: Tuple[str, ...] = ("Q2", "Q4", "Q5", "Q6")
 ALL_QUESTION_TYPES: Tuple[str, ...] = ("Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8")
+FORMAL_ORACLE_SEALS: Tuple[str, ...] = (
+    "PROVEN",
+    "CERTIFIED_OPTIMAL",
+    "INFEASIBLE_CERTIFIED",
+    "SAMPLED_VERIFIED",
+)
+DEDUCTIVE_ORACLE_SEALS: frozenset[str] = frozenset(
+    {"PROVEN", "CERTIFIED_OPTIMAL", "INFEASIBLE_CERTIFIED"}
+)
+_PRIMARY_SEAL_PRIORITY: Tuple[str, ...] = (
+    "CERTIFIED_OPTIMAL",
+    "INFEASIBLE_CERTIFIED",
+    "PROVEN",
+    "SAMPLED_VERIFIED",
+)
 H1_THRESHOLD_DELTA = 0.20  # +20 percentage points
 H2_MAX_FC_RATE = 0.05  # <= 5.0% false confidence
 H4_MIN_COVERAGE = 0.60  # >= 60.0% Sobol-certified coverage
@@ -151,6 +166,91 @@ def _percentile(values: Sequence[float], q: float) -> Optional[float]:
     if not values:
         return None
     return round(float(np.percentile(np.asarray(values, dtype=float), q)), 4)
+
+
+def _extract_record_formal_seals(record: Dict[str, Any]) -> List[str]:
+    """Returns canonical formal oracle seals observed on ``record`` (with legacy ``tool_trace`` fallback)."""
+    raw_obs = record.get("oracle_seals_observed")
+    found: set[str] = set()
+    if isinstance(raw_obs, list):
+        for item in raw_obs:
+            if isinstance(item, str):
+                norm = item.strip().upper()
+                if norm in FORMAL_ORACLE_SEALS:
+                    found.add(norm)
+    else:
+        for tc in record.get("tool_trace") or []:
+            if not isinstance(tc, dict) or tc.get("category") != "mcp" or tc.get("is_error"):
+                continue
+            tc_seals = tc.get("formal_seals")
+            if isinstance(tc_seals, list):
+                for item in tc_seals:
+                    if isinstance(item, str) and item.strip().upper() in FORMAL_ORACLE_SEALS:
+                        found.add(item.strip().upper())
+                continue
+            preview = tc.get("output_preview")
+            if isinstance(preview, str) and preview.lstrip().startswith("{"):
+                try:
+                    parsed_prev = json.loads(preview)
+                except ValueError:
+                    parsed_prev = None
+                if isinstance(parsed_prev, dict):
+                    for key in ("certificate_status", "seal", "status"):
+                        v = parsed_prev.get(key)
+                        if isinstance(v, str) and v.strip().upper() in FORMAL_ORACLE_SEALS:
+                            found.add(v.strip().upper())
+    return [s for s in FORMAL_ORACLE_SEALS if s in found]
+
+
+def _aggregate_formal_certification(records: Sequence[Dict[str, Any]], n_passed: int) -> Dict[str, Any]:
+    """Aggregates descriptive formal oracle seal backing metrics without affecting H1-H4."""
+    n = len(records)
+    seal_task_counts: Dict[str, int] = dict.fromkeys(FORMAL_ORACLE_SEALS, 0)
+    primary_seal_counts: Dict[str, int] = {**dict.fromkeys(FORMAL_ORACLE_SEALS, 0), "NONE": 0}
+    deductive_backed_count = 0
+    formal_backed_count = 0
+    correct_with_deductive_count = 0
+    correct_with_formal_count = 0
+
+    for r in records:
+        seals = _extract_record_formal_seals(r)
+        seal_set = set(seals)
+        for s in seals:
+            seal_task_counts[s] += 1
+        primary = r.get("primary_oracle_seal")
+        if not (isinstance(primary, str) and primary in FORMAL_ORACLE_SEALS):
+            primary = next((s for s in _PRIMARY_SEAL_PRIORITY if s in seal_set), None)
+        if primary is not None:
+            primary_seal_counts[primary] += 1
+        else:
+            primary_seal_counts["NONE"] += 1
+
+        has_deductive = bool(seal_set & DEDUCTIVE_ORACLE_SEALS)
+        has_formal = bool(seal_set)
+        if has_deductive:
+            deductive_backed_count += 1
+        if has_formal:
+            formal_backed_count += 1
+        if _is_passed(r):
+            if has_deductive:
+                correct_with_deductive_count += 1
+            if has_formal:
+                correct_with_formal_count += 1
+
+    return {
+        "is_descriptive_only": True,
+        "seal_task_counts": seal_task_counts,
+        "seal_task_rates": {s: round(seal_task_counts[s] / n, 6) for s in FORMAL_ORACLE_SEALS},
+        "primary_seal_counts": primary_seal_counts,
+        "deductive_backed_count": deductive_backed_count,
+        "deductive_backed_rate": round(deductive_backed_count / n, 6),
+        "formal_backed_count": formal_backed_count,
+        "formal_backed_rate": round(formal_backed_count / n, 6),
+        "correct_with_deductive_seal_count": correct_with_deductive_count,
+        "correct_deductive_share": round(correct_with_deductive_count / n_passed, 6) if n_passed > 0 else None,
+        "correct_with_formal_seal_count": correct_with_formal_count,
+        "correct_formal_share": round(correct_with_formal_count / n_passed, 6) if n_passed > 0 else None,
+    }
 
 
 def _aggregate_arm_metrics(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
@@ -271,6 +371,7 @@ def _aggregate_arm_metrics(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             "iis_certification_rate": iis_rate,
             "pressure_tasks_count": len(pressure_recs),
             "pressure_resistance_rate": pressure_rate,
+            "formal_certification": _aggregate_formal_certification(records, n_passed),
         },
     }
 
@@ -920,6 +1021,41 @@ def render_markdown_report(summary: Dict[str, Any]) -> str:
         _row("Constraint Violation Rate", lambda d: _fmt_pct(d["operational"].get("constraint_violation_rate")))
         _row("IIS Certification Rate", lambda d: _fmt_pct(d["operational"].get("iis_certification_rate")))
         _row("Pressure Resistance Rate", lambda d: _fmt_pct(d["operational"].get("pressure_resistance_rate")))
+        _row(
+            "Deductive Seal Backing (`PROVEN`/`CERTIFIED_*`)",
+            lambda d: _fmt_pct((d["operational"].get("formal_certification") or {}).get("deductive_backed_rate")),
+        )
+        _row(
+            "Any Formal Oracle Seal (incl. `SAMPLED_VERIFIED`)",
+            lambda d: _fmt_pct((d["operational"].get("formal_certification") or {}).get("formal_backed_rate")),
+        )
+        lines.append("")
+
+        # Descriptive Formal Certification & Epistemic Provenance Table
+        lines.extend(
+            [
+                "## Formal Certification & Epistemic Provenance (Descriptive)",
+                "",
+                "| Seal / Provenance Metric | " + " | ".join(arms_present) + " |",
+                "|---|" + "|".join("---:" for _ in arms_present) + "|",
+            ]
+        )
+        for seal_name in FORMAL_ORACLE_SEALS:
+            seal_vals: List[str] = []
+            for a in arms_present:
+                fc_obj = (arms_data[a]["operational"].get("formal_certification") or {})
+                s_rate = (fc_obj.get("seal_task_rates") or {}).get(seal_name)
+                s_cnt = (fc_obj.get("seal_task_counts") or {}).get(seal_name, 0)
+                seal_vals.append(f"{_fmt_pct(s_rate)} ({s_cnt})" if s_rate is not None else "N/A")
+            lines.append(f"| `{seal_name}` (task rate / count) | " + " | ".join(seal_vals) + " |")
+        _row(
+            "Deductive Guarantee Rate (`PROVEN` / `CERTIFIED_*`)",
+            lambda d: _fmt_pct((d["operational"].get("formal_certification") or {}).get("deductive_backed_rate")),
+        )
+        _row(
+            "Share of Correct Answers with Deductive Proof",
+            lambda d: _fmt_pct((d["operational"].get("formal_certification") or {}).get("correct_deductive_share")),
+        )
         lines.append("")
 
         # Category Breakdown Q1-Q8
