@@ -49,6 +49,7 @@ __all__ = [
     "ScriptedMockLLMClient",
     "ToolCallRequest",
     "ToolDefinition",
+    "compact_json_schema_optionals",
     "create_llm_client",
     "prepare_json_schema_for_gemini",
     "redact_secrets",
@@ -398,6 +399,72 @@ def sanitize_json_schema_for_gemini(schema: Optional[Dict[str, Any]]) -> Dict[st
     return _clean(schema, is_root=True)
 
 
+def compact_json_schema_optionals(schema: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Symmetrically unwraps Pydantic ``Optional[T] = None`` boilerplate in JSON Schemas.
+
+    Collapses ``{"anyOf": [T, {"type": "null"}], "default": null, "title": ...}``
+    into ``T`` across all tools (both ``A0`` and ``A1``) while preserving required
+    lists, non-null unions (such as ``float | int | bool``), and ``additionalProperties``.
+    """
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}
+
+    root_defs: Dict[str, Any] = {}
+    for def_key in ("$defs", "definitions"):
+        if isinstance(schema.get(def_key), dict):
+            root_defs.update(schema[def_key])
+
+    def _compact(node: Any) -> Any:
+        if isinstance(node, list):
+            return [_compact(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+
+        working = _resolve_local_ref(dict(node), root_defs)
+        outer_desc = working.get("description")
+
+        for union_key in ("anyOf", "oneOf"):
+            raw_union = working.get(union_key)
+            if isinstance(raw_union, list) and raw_union and all(isinstance(b, dict) for b in raw_union):
+                non_null = [b for b in raw_union if b.get("type") != "null"]
+                # JSON Schema `number` subsumes `integer`; collapse redundant number|integer branches
+                if any(b.get("type") == "number" and len(b) == 1 for b in non_null):
+                    non_null = [b for b in non_null if not (b.get("type") == "integer" and len(b) == 1)]
+                if len(non_null) == 1 and len(non_null) < len(raw_union):
+                    unwrapped = _compact(non_null[0])
+                    if isinstance(unwrapped, dict) and outer_desc and "description" not in unwrapped:
+                        unwrapped["description"] = outer_desc
+                    return unwrapped
+                if len(non_null) >= 1 and len(non_null) < len(raw_union):
+                    working[union_key] = [_compact(b) for b in non_null]
+
+        if isinstance(working.get("type"), list):
+            non_null_types = [t for t in working["type"] if t != "null"]
+            if "number" in non_null_types and "integer" in non_null_types:
+                non_null_types = [t for t in non_null_types if t != "integer"]
+            if len(non_null_types) == 1:
+                working["type"] = non_null_types[0]
+            elif len(non_null_types) > 1:
+                working["type"] = non_null_types
+
+        cleaned: Dict[str, Any] = {}
+        for k, v in working.items():
+            if k in ("title", "$schema", "$id", "$defs", "definitions", "default"):
+                continue
+            if k == "properties" and isinstance(v, dict):
+                cleaned[k] = {str(pk): _compact(pv) for pk, pv in v.items()}
+            else:
+                cleaned[k] = _compact(v)
+        return cleaned
+
+    out = _compact(copy.deepcopy(schema))
+    if not isinstance(out, dict):
+        return {"type": "object", "properties": {}}
+    if "type" not in out:
+        out["type"] = "object"
+    return out
+
+
 def prepare_json_schema_for_gemini(schema: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Prepares a compact standard JSON Schema for Gemini v1beta ``parametersJsonSchema``.
 
@@ -409,25 +476,7 @@ def prepare_json_schema_for_gemini(schema: Optional[Dict[str, Any]]) -> Dict[str
     """
     if not isinstance(schema, dict):
         return {"type": "object", "properties": {}}
-
-    def _strip_bloat(node: Any) -> Any:
-        if isinstance(node, dict):
-            cleaned: Dict[str, Any] = {}
-            for k, v in node.items():
-                if k in ("title", "$schema", "$id"):
-                    continue
-                cleaned[k] = _strip_bloat(v)
-            return cleaned
-        if isinstance(node, list):
-            return [_strip_bloat(item) for item in node]
-        return node
-
-    out = _strip_bloat(copy.deepcopy(schema))
-    if not isinstance(out, dict):
-        return {"type": "object", "properties": {}}
-    if "type" not in out:
-        out["type"] = "object"
-    return out
+    return compact_json_schema_optionals(schema)
 
 
 def _coerce_gemini_function_response_object(content: str) -> Dict[str, Any]:
@@ -720,7 +769,7 @@ class OpenAICompatibleLLMClient(LLMClient):
                     "function": {
                         "name": tool.name,
                         "description": tool.description,
-                        "parameters": copy.deepcopy(tool.parameters_schema),
+                        "parameters": compact_json_schema_optionals(tool.parameters_schema),
                     },
                 }
             )
@@ -919,7 +968,7 @@ class AnthropicLLMClient(LLMClient):
     def _serialize_tools(self, tools: Sequence[ToolDefinition]) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         for tool in tools:
-            schema = copy.deepcopy(tool.parameters_schema)
+            schema = compact_json_schema_optionals(tool.parameters_schema)
             if "type" not in schema:
                 schema["type"] = "object"
             out.append(

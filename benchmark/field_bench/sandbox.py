@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import copy
 import json
 import math
 import os
@@ -68,7 +69,12 @@ SECURITY_SANDBOX_VIOLATION = "SECURITY_SANDBOX_VIOLATION"
 BASE_TOOL_NAMES: Tuple[str, ...] = ("list_dir", "read_file", "run_python")
 
 _SUBMODEL_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?")
+_DOTTED_MODULE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
+_SINGLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://")
+_NON_SYMBOL_FILE_EXTS = frozenset(
+    {"py", "pyc", "pyo", "json", "yaml", "yml", "toml", "cfg", "ini", "md", "csv", "txt"}
+)
 
 _EXPLICIT_SECRET_ENV_VARS = frozenset(
     {
@@ -273,6 +279,55 @@ def resolve_jailed_mcp_source_path(workspace_root: Path, source_path: Optional[s
         )
 
     resolved_path = resolve_workspace_path(root_resolved, path_part)
+    if (
+        not resolved_path.exists()
+        and "/" not in path_part
+        and "\\" not in path_part
+        and not path_part.startswith(".")
+    ):
+        def _probe_jailed_module_parts(parts_seq: Sequence[str]) -> Optional[Path]:
+            if not parts_seq:
+                return None
+            if parts_seq[0] in _DISALLOWED_ADAPTER_IDS and not (root_resolved / parts_seq[0]).exists():
+                return None
+            candidates = (
+                root_resolved.joinpath(*parts_seq).with_suffix(".py"),
+                root_resolved.joinpath("src", *parts_seq).with_suffix(".py"),
+                root_resolved.joinpath(*parts_seq, "__init__.py"),
+                root_resolved.joinpath("src", *parts_seq, "__init__.py"),
+            )
+            for cand in candidates:
+                if cand.is_file():
+                    return resolve_workspace_path(root_resolved, str(cand))
+            return None
+
+        if _DOTTED_MODULE_RE.fullmatch(path_part):
+            parts = path_part.split(".")
+            direct_mod = _probe_jailed_module_parts(parts)
+            if direct_mod is not None:
+                resolved_path = direct_mod
+            elif submodel is None and parts[-1].lower() not in _NON_SYMBOL_FILE_EXTS:
+                for suffix_len in (1, 2):
+                    if len(parts) - suffix_len >= 1:
+                        pref_parts = parts[: len(parts) - suffix_len]
+                        sym_cand = ".".join(parts[len(parts) - suffix_len :])
+                        mod_cand = _probe_jailed_module_parts(pref_parts)
+                        if mod_cand is not None and _SUBMODEL_RE.fullmatch(sym_cand):
+                            resolved_path = mod_cand
+                            submodel = sym_cand
+                            break
+        elif (
+            submodel is not None
+            and _SINGLE_IDENT_RE.fullmatch(path_part)
+            and path_part not in _DISALLOWED_ADAPTER_IDS
+        ):
+            if (root_resolved / "src" / path_part / "__init__.py").is_file():
+                resolved_path = root_resolved
+            else:
+                single_mod = _probe_jailed_module_parts([path_part])
+                if single_mod is not None:
+                    resolved_path = single_mod
+
     formatted = str(resolved_path)
     if submodel is not None:
         formatted = f"{formatted}:{submodel}"
@@ -876,10 +931,19 @@ class MCPStdioBridge:
                             if self.allowed_tools is not None and t.name not in self.allowed_tools:
                                 continue
                             schema = (
-                                dict(t.inputSchema)
+                                copy.deepcopy(t.inputSchema)
                                 if isinstance(t.inputSchema, dict)
                                 else {"type": "object", "properties": {}}
                             )
+                            raw_props = schema.get("properties")
+                            if isinstance(raw_props, dict) and "graph_data" in raw_props:
+                                schema["properties"] = {
+                                    k: v for k, v in raw_props.items() if k != "graph_data"
+                                }
+                                if isinstance(schema.get("required"), list):
+                                    schema["required"] = [
+                                        r for r in schema["required"] if r != "graph_data"
+                                    ]
                             discovered.append(
                                 ToolDefinition(
                                     name=t.name,

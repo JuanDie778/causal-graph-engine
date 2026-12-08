@@ -117,13 +117,7 @@ def create_mcp_server(
 
     @server.tool(
         name="cge_trace",
-        description=(
-            "Trace causal lineage toward a target actor, identify Lengauer-Tarjan structural dominator bottlenecks "
-            "(`structural_bottlenecks`), compute exact symbolic and numeric total derivatives (dTarget/dSource) and "
-            "dimensionless elasticities, rank control levers, and detect dead actors with explicit epistemic status "
-            "(`PROVEN_DEAD` vs `ABSTAIN_OPAQUE_CONE`). Pass `mode='spine'` (and optional `max_depth`) on large graphs "
-            "to retrieve the compact critical causal skeleton with payload compression telemetry."
-        ),
+        description="Trace causal lineage, exact total derivatives, lever ranking, bottlenecks, and dead nodes.",
     )
     async def cge_trace(
         target_id: Optional[str] = None,
@@ -149,9 +143,7 @@ def create_mcp_server(
     @server.tool(
         name="cge_do",
         description=(
-            "Execute a deterministic Pearlian counterfactual intervention do(Actor=value) with exact graph surgery "
-            "(severing incoming causal edges into intervened actors), propagate state forward, compute causal effect "
-            "vs baseline, and check post-intervention hard constraints."
+            "Execute Pearl counterfactual do(Actor=value) severing incoming edges to inputs or intermediate locals."
         ),
     )
     async def cge_do(
@@ -173,13 +165,7 @@ def create_mcp_server(
 
     @server.tool(
         name="cge_solve",
-        description=(
-            "Compute a certified optimal control policy (LP, MILP, QP, NLP, MINLP) subject to all hard constraints "
-            "and Epistemic Honesty Gate. Returns CERTIFIED_OPTIMAL/BEST_FOUND recipes, INFEASIBLE_CERTIFIED with "
-            "Minimal Irreducible Inconsistent Subsystem (IIS) and KKT shadow multipliers, or UNSUPPORTED. "
-            "On zero-config Python packages without `actordb.yaml`, pass `modifiable_controls` (and optional "
-            "`control_bounds`) to specify which leaf inputs are decision levers."
-        ),
+        description="Compute certified optimal controls or Minimal IIS under hard constraints (LP/MILP/QP/NLP/MINLP).",
     )
     async def cge_solve(
         target_id: Optional[str] = None,
@@ -211,10 +197,7 @@ def create_mcp_server(
     @server.tool(
         name="cge_prove",
         description=(
-            "Formally verify a quantitative, conservation, or logical invariant (e.g. 'sales <= order_qty', "
-            "'order_qty >= 800 => unit_cost <= 1.0', or a declared constraint_id) across the admissible domain. "
-            "Emits strict epistemic seals: PROVEN, SAMPLED_VERIFIED, FALSIFIED (with concrete counterexample), "
-            "INFEASIBLE_DOMAIN (with Minimal IIS), or UNSUPPORTED."
+            "Verify quantitative or logical invariants over domain_bounds (PROVEN, SAMPLED_VERIFIED, FALSIFIED, IIS)."
         ),
     )
     async def cge_prove(
@@ -241,10 +224,7 @@ def create_mcp_server(
     @server.tool(
         name="cge_audit_regimes",
         description=(
-            "Formally audit piecewise transition surfaces across modules, detect and certify jump discontinuities "
-            "(`CERTIFIED_CLIFF` empirically verified against original Python execution at x* +- eps), >100% effective "
-            "marginal rate traps (`CERTIFIED_MARGINAL_TRAP`), and shadowed/dead regimes (`UNREACHABLE_BRANCH`), with "
-            "optional prescriptive cliff-elimination synthesis via `cge_solve` (`synthesize_repair=True`)."
+            "Audit piecewise functions for jump cliffs (CERTIFIED_CLIFF), >100% marginal traps, and dead branches."
         ),
     )
     async def cge_audit_regimes(
