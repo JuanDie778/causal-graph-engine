@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Type
 
@@ -25,6 +26,61 @@ _PACKAGE_MANIFEST_FILES: Tuple[str, ...] = ("pyproject.toml", "setup.py", "setup
 _NON_SYMBOL_FILE_EXTS = frozenset(
     {"py", "pyc", "pyo", "json", "yaml", "yml", "toml", "cfg", "ini", "md", "csv", "txt"}
 )
+
+
+def _safe_is_file(p: Path) -> bool:
+    """Devuelve True si `p` existe y es archivo, ignorando errores de permisos del SO."""
+    try:
+        return p.is_file()
+    except OSError:
+        return False
+
+
+def _safe_is_dir(p: Path) -> bool:
+    """Devuelve True si `p` existe y es directorio, ignorando errores de permisos del SO."""
+    try:
+        return p.is_dir()
+    except OSError:
+        return False
+
+
+def _safe_iterdir(p: Path) -> List[Path]:
+    """Lista las entradas de `p`, devolviendo `[]` ante errores de lectura o permisos."""
+    try:
+        return list(p.iterdir())
+    except OSError:
+        return []
+
+
+def _safe_find_sidecar_file(p: Path) -> Optional[Path]:
+    """Busca el manifiesto sidecar en `p` protegiendo contra `PermissionError`/`OSError`."""
+    try:
+        return ActorDBSidecarSpec.find_sidecar_file(p)
+    except OSError:
+        return None
+
+
+def _is_system_root_or_temp_dir(p: Path) -> bool:
+    """Identifica raíces del sistema de archivos o directorios temporales compartidos (`/tmp`, etc.)."""
+    candidates: List[Path] = [p]
+    try:
+        candidates.append(p.resolve())
+    except OSError:
+        pass
+    temp_roots: List[Path] = []
+    for raw_tmp in (tempfile.gettempdir(), "/tmp", "/var/tmp"):
+        tp = Path(raw_tmp)
+        temp_roots.append(tp)
+        try:
+            temp_roots.append(tp.resolve())
+        except OSError:
+            pass
+    for cand in candidates:
+        if cand.parent == cand:
+            return True
+        if cand in temp_roots:
+            return True
+    return False
 
 
 def _compute_repo_fs_signature(repo_dir: Path) -> str:
@@ -219,42 +275,52 @@ class RepositoryCausalEngine:
         """Determina si `dir_p` es un paquete Python multi-módulo elegible para `GenericPackageAdapter`
         respetando compatibilidad total con `golden_case` y fixtures legacy de `ASTIngestPipeline`.
         """
-        if not dir_p.exists() or not dir_p.is_dir():
+        if _is_system_root_or_temp_dir(dir_p) or not _safe_is_dir(dir_p):
             return False
-        if ActorDBSidecarSpec.find_sidecar_file(dir_p) is not None:
+        if _safe_find_sidecar_file(dir_p) is not None:
             return True
-        if dir_p == self._cge_repo_root or (dir_p / "cge").is_dir() or dir_p.name == "golden_case":
+        if dir_p == self._cge_repo_root or _safe_is_dir(dir_p / "cge") or dir_p.name == "golden_case":
             return False
+        src_dir = dir_p / "src"
         has_pkg_structure = (
-            (dir_p / "pyproject.toml").is_file()
-            or (dir_p / "setup.py").is_file()
-            or (dir_p / "setup.cfg").is_file()
-            or (dir_p / "__init__.py").is_file()
+            _safe_is_file(dir_p / "pyproject.toml")
+            or _safe_is_file(dir_p / "setup.py")
+            or _safe_is_file(dir_p / "setup.cfg")
+            or _safe_is_file(dir_p / "__init__.py")
             or any(
-                sub.is_dir()
+                _safe_is_dir(sub)
                 and not sub.name.startswith((".", "_"))
                 and sub.name not in ("tests", "test")
-                and (sub / "__init__.py").is_file()
-                for sub in dir_p.iterdir()
+                and _safe_is_file(sub / "__init__.py")
+                for sub in _safe_iterdir(dir_p)
             )
             or (
-                (dir_p / "src").is_dir()
+                _safe_is_dir(src_dir)
                 and any(
-                    sub.is_dir() and not sub.name.startswith((".", "_")) and (sub / "__init__.py").is_file()
-                    for sub in (dir_p / "src").iterdir()
+                    _safe_is_dir(sub) and not sub.name.startswith((".", "_")) and _safe_is_file(sub / "__init__.py")
+                    for sub in _safe_iterdir(src_dir)
                 )
             )
         )
-        if not has_pkg_structure and any(dir_p.rglob("*.csv")):
+
+        has_csv = False
+        domain_py: List[Path] = []
+        for root, dirs, files in os.walk(dir_p, onerror=lambda _err: None):
+            dirs[:] = sorted(
+                d for d in dirs if not d.startswith(".") and d not in ("__pycache__", "node_modules", ".venv", "venv")
+            )
+            for fname in files:
+                if fname.endswith(".csv"):
+                    has_csv = True
+                    continue
+                if fname.endswith(".py") and fname != "__init__.py":
+                    p = Path(root) / fname
+                    if not StaticRepoASTExtractor._is_test_module(p, dir_p):
+                        domain_py.append(p)
+
+        if not has_pkg_structure and has_csv:
             return False
 
-        domain_py = [
-            p
-            for p in dir_p.rglob("*.py")
-            if "__pycache__" not in p.parts
-            and p.name != "__init__.py"
-            and not StaticRepoASTExtractor._is_test_module(p, dir_p)
-        ]
         if len(domain_py) < 2:
             return False
 
@@ -436,19 +502,19 @@ class RepositoryCausalEngine:
 
             cand_pkg = dir_p
             matched_dir: Optional[Path] = dir_p if has_generic_scheme else None
-            dir_has_init = (dir_p / "__init__.py").is_file()
+            dir_has_init = _safe_is_file(dir_p / "__init__.py")
             for _ in range(6):
-                if cand_pkg == self._cge_repo_root or not cand_pkg.exists():
+                if cand_pkg == self._cge_repo_root or _is_system_root_or_temp_dir(cand_pkg) or not _safe_is_dir(cand_pkg):
                     break
-                has_sidecar = ActorDBSidecarSpec.find_sidecar_file(cand_pkg) is not None
-                has_manifest = any((cand_pkg / mf).is_file() for mf in _PACKAGE_MANIFEST_FILES)
+                has_sidecar = _safe_find_sidecar_file(cand_pkg) is not None
+                has_manifest = any(_safe_is_file(cand_pkg / mf) for mf in _PACKAGE_MANIFEST_FILES)
                 if has_sidecar:
                     matched_dir = cand_pkg
                     break
                 can_adopt_parent = (
                     cand_pkg == dir_p
                     or has_manifest
-                    or (dir_has_init and ((cand_pkg / "__init__.py").is_file() or (cand_pkg / "src").is_dir()))
+                    or (dir_has_init and (_safe_is_file(cand_pkg / "__init__.py") or _safe_is_dir(cand_pkg / "src")))
                 )
                 if can_adopt_parent and (has_generic_scheme or self._is_generic_python_package_dir(cand_pkg)):
                     matched_dir = cand_pkg
@@ -460,7 +526,13 @@ class RepositoryCausalEngine:
                     break
                 if cand_pkg == self.workspace_root or cand_pkg.parent == cand_pkg:
                     break
-                if not dir_has_init and matched_dir is not None and cand_pkg == dir_p and not (cand_pkg.parent / "actordb.yaml").is_file() and ActorDBSidecarSpec.find_sidecar_file(cand_pkg.parent) is None:
+                if (
+                    not dir_has_init
+                    and matched_dir is not None
+                    and cand_pkg == dir_p
+                    and not _safe_is_file(cand_pkg.parent / "actordb.yaml")
+                    and _safe_find_sidecar_file(cand_pkg.parent) is None
+                ):
                     break
                 cand_pkg = cand_pkg.parent
 
@@ -507,14 +579,24 @@ class RepositoryCausalEngine:
             cand_pkg = file_p.parent
             matched_pkg: Optional[Path] = file_p.parent if has_generic_scheme else None
             for _ in range(6):
-                if cand_pkg == self._cge_repo_root or not cand_pkg.exists():
+                if cand_pkg == self._cge_repo_root or _is_system_root_or_temp_dir(cand_pkg) or not _safe_is_dir(cand_pkg):
                     break
-                has_sidecar = ActorDBSidecarSpec.find_sidecar_file(cand_pkg) is not None
-                has_manifest = any((cand_pkg / mf).is_file() for mf in _PACKAGE_MANIFEST_FILES)
+                has_sidecar = _safe_find_sidecar_file(cand_pkg) is not None
+                has_manifest = any(_safe_is_file(cand_pkg / mf) for mf in _PACKAGE_MANIFEST_FILES)
                 if has_sidecar:
                     matched_pkg = cand_pkg
                     break
-                if (has_generic_scheme or explicit_submodel is not None) and self._is_generic_python_package_dir(cand_pkg):
+                can_adopt_parent = (
+                    cand_pkg == file_p.parent
+                    or has_manifest
+                    or _safe_is_file(cand_pkg / "__init__.py")
+                    or _safe_is_dir(cand_pkg / "src")
+                )
+                if (
+                    can_adopt_parent
+                    and (has_generic_scheme or explicit_submodel is not None)
+                    and self._is_generic_python_package_dir(cand_pkg)
+                ):
                     matched_pkg = cand_pkg
                     if has_manifest:
                         break

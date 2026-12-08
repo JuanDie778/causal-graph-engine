@@ -228,6 +228,47 @@ class TestDottedModuleResolutionAndManifestBoundary:
         assert err_sub is None and g_subdir is not None
         assert (g_subdir.metadata or {}).get("sidecar_loaded") is True
 
+    def test_package_climb_ignores_system_temp_dirs_and_permission_errors(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import tempfile
+
+        import cge.ingest_adapters.engine as engine_mod
+
+        pkg = tmp_path / "manifestless_pkg"
+        restricted = tmp_path / "restricted_sibling"
+        pkg.mkdir()
+        restricted.mkdir()
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+        (pkg / "mod_a.py").write_text("def calc(x: float = 2.0) -> float:\n    return x * 3.0\n", encoding="utf-8")
+        (pkg / "mod_b.py").write_text("def helper(x: float = 1.0) -> float:\n    return x + 1.0\n", encoding="utf-8")
+        (restricted / "secret.py").write_text("def hidden(x: float = 1.0) -> float:\n    return x\n", encoding="utf-8")
+
+        eng = RepositoryCausalEngine(workspace_root=str(tmp_path))
+        assert eng._is_generic_python_package_dir(Path(tempfile.gettempdir()).resolve()) is False
+
+        spec = eng.resolve_adapter_source(f"{pkg / 'mod_a.py'}:calc")
+        assert spec is not None and "error_code" not in spec
+        assert spec["repo_dir"] == pkg.resolve()
+
+        # Simulate Linux /tmp/systemd-private-* PermissionError when probing a sibling dir
+        orig_is_file = Path.is_file
+
+        def _guarded_is_file(self_p: Path, *args: Any, **kwargs: Any) -> bool:
+            if restricted.name in self_p.parts:
+                raise PermissionError(13, "Permission denied", str(self_p))
+            return orig_is_file(self_p, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "is_file", _guarded_is_file)
+        assert engine_mod._safe_is_file(restricted / "__init__.py") is False
+        assert isinstance(eng._is_generic_python_package_dir(tmp_path), bool)
+        spec_guarded = eng.resolve_adapter_source(f"{pkg / 'mod_a.py'}:calc")
+        assert spec_guarded is not None and "error_code" not in spec_guarded
+        assert spec_guarded["repo_dir"] == pkg.resolve()
+
+
     def test_dotted_jailing_preserves_all_security_blocks_and_extension_safety(self, tmp_path: Path) -> None:
         outside_file = tmp_path / "outside.py"
         outside_file.write_text("SECRET = 1\n", encoding="utf-8")
