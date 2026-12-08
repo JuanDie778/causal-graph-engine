@@ -1142,9 +1142,28 @@ class _SoundASTFunctionToSymPy(ASTFunctionToSymPy):
 class StaticRepoASTExtractor:
     """Extractor estático puro (sin ejecutar código arbitrario) sobre todos los módulos de un repositorio."""
 
-    def __init__(self, repo_path: str, exclude_tests: bool = False):
+    def __init__(
+        self,
+        repo_path: str,
+        exclude_tests: bool = False,
+        *,
+        target_files: Optional[Sequence[Path]] = None,
+        eager_sympy_extract: bool = True,
+    ):
         self.repo_path = Path(repo_path).resolve()
         self.exclude_tests = bool(exclude_tests)
+        self.target_files: Optional[List[Path]] = (
+            [Path(p).resolve() for p in target_files] if target_files is not None else None
+        )
+        self._seed_rel_files: Optional[Set[str]] = None
+        if self.target_files is not None:
+            seed_rels: Set[str] = set()
+            for tp in self.target_files:
+                if tp.is_relative_to(self.repo_path):
+                    seed_rels.add(f"{self.repo_path.name}/{tp.relative_to(self.repo_path).as_posix()}")
+            self._seed_rel_files = seed_rels
+        self.eager_sympy_extract = bool(eager_sympy_extract)
+        self._preparsed_ast_cache: Dict[Path, ast.Module] = {}
         self.functions: Dict[str, ExtractedFunctionSpec] = {}
         self.qualified_functions: Dict[str, ExtractedFunctionSpec] = {}
         self.classes: Dict[str, ExtractedClassSpec] = {}
@@ -2002,6 +2021,142 @@ class StaticRepoASTExtractor:
                 return stem_to_mod_key[tail]
         return None
 
+    def _resolve_repo_module_candidates(self, parts: Sequence[str]) -> List[Path]:
+        """Resolves intra-repository module path parts (`['pkg', 'mod']`) to existing `.py` files."""
+        clean_parts = [pt for pt in parts if pt]
+        if not clean_parts:
+            return []
+        candidates: List[Path] = [
+            self.repo_path.joinpath(*clean_parts).with_suffix(".py"),
+            self.repo_path.joinpath("src", *clean_parts).with_suffix(".py"),
+            self.repo_path.joinpath(*clean_parts, "__init__.py"),
+            self.repo_path.joinpath("src", *clean_parts, "__init__.py"),
+        ]
+        if len(clean_parts) >= 2 and clean_parts[0] == self.repo_path.name:
+            tail_parts = clean_parts[1:]
+            candidates.extend(
+                [
+                    self.repo_path.joinpath(*tail_parts).with_suffix(".py"),
+                    self.repo_path.joinpath(*tail_parts, "__init__.py"),
+                ]
+            )
+        found: List[Path] = []
+        for cand in candidates:
+            try:
+                res = cand.resolve()
+            except OSError:
+                continue
+            if res.is_file() and res.is_relative_to(self.repo_path) and res not in found:
+                found.append(res)
+                break
+        return found
+
+    def _collect_import_closure_files(self, seed_files: Sequence[Path]) -> List[Path]:
+        """Collects the transitive intra-repository `.py` import closure via lightweight top-level AST BFS."""
+        visited: Set[Path] = set()
+        queue: _py_collections.deque[Path] = _py_collections.deque()
+        seed_set: Set[Path] = set()
+
+        for raw_seed in seed_files:
+            try:
+                res_seed = Path(raw_seed).resolve()
+            except OSError:
+                continue
+            if (
+                res_seed.is_file()
+                and res_seed.suffix.lower() == ".py"
+                and res_seed.is_relative_to(self.repo_path)
+                and "__pycache__" not in res_seed.parts
+                and res_seed not in visited
+            ):
+                visited.add(res_seed)
+                seed_set.add(res_seed)
+                queue.append(res_seed)
+
+        def _enqueue(cand_p: Path) -> None:
+            try:
+                res_p = cand_p.resolve()
+            except OSError:
+                return
+            if (
+                not res_p.is_file()
+                or res_p.suffix.lower() != ".py"
+                or not res_p.is_relative_to(self.repo_path)
+                or "__pycache__" in res_p.parts
+                or res_p in visited
+            ):
+                return
+            if self.exclude_tests and res_p not in seed_set and self._is_test_module(res_p, self.repo_path):
+                return
+            visited.add(res_p)
+            queue.append(res_p)
+
+        while queue:
+            cur_file = queue.popleft()
+            try:
+                src = cur_file.read_text(encoding="utf-8")
+                tree = ast.parse(src, filename=str(cur_file))
+                self._preparsed_ast_cache[cur_file] = tree
+            except (OSError, SyntaxError, UnicodeDecodeError):
+                continue
+
+            for stmt in self._iter_module_top_stmts(tree.body):
+                if isinstance(stmt, ast.Import):
+                    for alias in stmt.names:
+                        for match_p in self._resolve_repo_module_candidates(alias.name.split(".")):
+                            _enqueue(match_p)
+                elif isinstance(stmt, ast.ImportFrom):
+                    lvl = int(stmt.level or 0)
+                    if lvl >= 1:
+                        rel_base = cur_file.parent
+                        valid_up = True
+                        for _ in range(lvl - 1):
+                            if rel_base == self.repo_path or rel_base.parent == rel_base:
+                                valid_up = False
+                                break
+                            rel_base = rel_base.parent
+                        if not valid_up or not rel_base.is_relative_to(self.repo_path):
+                            continue
+                        target_base = rel_base.joinpath(*stmt.module.split(".")) if stmt.module else rel_base
+                        unresolved_alias = False
+                        for alias in stmt.names:
+                            if alias.name == "*":
+                                unresolved_alias = True
+                                continue
+                            sub_py = target_base / f"{alias.name}.py"
+                            sub_init = target_base / alias.name / "__init__.py"
+                            if sub_py.is_file():
+                                _enqueue(sub_py)
+                            elif sub_init.is_file():
+                                _enqueue(sub_init)
+                            else:
+                                unresolved_alias = True
+                        if unresolved_alias:
+                            mod_py = target_base.with_suffix(".py")
+                            mod_init = target_base / "__init__.py"
+                            if stmt.module and mod_py.is_file():
+                                _enqueue(mod_py)
+                            elif mod_init.is_file():
+                                _enqueue(mod_init)
+                    elif stmt.module:
+                        mod_parts = stmt.module.split(".")
+                        unresolved_abs = False
+                        for alias in stmt.names:
+                            if alias.name == "*":
+                                unresolved_abs = True
+                                continue
+                            sub_matches = self._resolve_repo_module_candidates([*mod_parts, alias.name])
+                            if sub_matches:
+                                for mp in sub_matches:
+                                    _enqueue(mp)
+                            else:
+                                unresolved_abs = True
+                        if unresolved_abs:
+                            for mp in self._resolve_repo_module_candidates(mod_parts):
+                                _enqueue(mp)
+
+        return sorted(visited)
+
     def extract(self) -> "StaticRepoASTExtractor":
         if not self.repo_path.exists():
             raise FileNotFoundError(f"Repositorio no encontrado: {self.repo_path}")
@@ -2010,13 +2165,16 @@ class StaticRepoASTExtractor:
             rel = md_path.relative_to(self.repo_path).as_posix()
             self.markdown_docs[rel] = md_path.read_text(encoding="utf-8")
 
-        # Scan both regular modules and `__init__.py` (placing regular modules first in precedence)
-        all_py_files = sorted(
-            p
-            for p in self.repo_path.rglob("*.py")
-            if "__pycache__" not in p.parts
-            and not (self.exclude_tests and self._is_test_module(p, self.repo_path))
-        )
+        # Scan both regular modules and `__init__.py` (or focused transitive import closure when `target_files` is set)
+        if self.target_files is not None:
+            all_py_files = self._collect_import_closure_files(self.target_files)
+        else:
+            all_py_files = sorted(
+                p
+                for p in self.repo_path.rglob("*.py")
+                if "__pycache__" not in p.parts
+                and not (self.exclude_tests and self._is_test_module(p, self.repo_path))
+            )
 
         raw_modules: List[Tuple[Path, str, str, bool, ast.Module, Dict[str, Any]]] = []
         known_mod_keys: Set[str] = set()
@@ -2037,8 +2195,10 @@ class StaticRepoASTExtractor:
             else:
                 short_key = mod_key
 
-            src = py_path.read_text(encoding="utf-8")
-            tree = ast.parse(src, filename=str(py_path))
+            tree = self._preparsed_ast_cache.pop(py_path, None)
+            if tree is None:
+                src = py_path.read_text(encoding="utf-8")
+                tree = ast.parse(src, filename=str(py_path))
             mod_consts: Dict[str, Any] = {}
 
             # Pre-seed top-level stdlib/scientific module imports (`import math as _math`, `import numpy as np`)
@@ -2478,11 +2638,24 @@ class StaticRepoASTExtractor:
         doc = ast.get_docstring(fn_node) or ""
         guard_bounds = self._extract_guard_bounds(fn_node)
         guard_constrs = self._extract_guard_constraints(fn_node, mod_consts)
+        is_non_seed_helper = (
+            not self.eager_sympy_extract
+            and self._seed_rel_files is not None
+            and rel_file.replace("\\", "/") not in self._seed_rel_files
+        )
 
         sym_expr: Optional[Any] = None
         discs: List[Dict[str, Any]] = []
         assert_constrs: List[Dict[str, Any]] = []
-        if not rel_file.replace("\\", "/").endswith("/__init__.py") and len(fn_node.body) <= 35:
+        should_compile_sym = (
+            not rel_file.replace("\\", "/").endswith("/__init__.py")
+            and len(fn_node.body) <= 35
+            and (
+                (self.eager_sympy_extract and not is_non_seed_helper)
+                or any(isinstance(sub_a, ast.Assert) for sub_a in ast.walk(fn_node))
+            )
+        )
+        if should_compile_sym:
             try:
                 clean_body = self._strip_raise_guards(fn_node.body)
                 disc_set = {p for p, dt in param_dtypes.items() if dt in ("discrete", "boolean")}

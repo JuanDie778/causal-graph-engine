@@ -2141,8 +2141,19 @@ class _VanguardASTFunctionToSymPy(_SoundASTFunctionToSymPy):
 class _VanguardRepoASTExtractor(StaticRepoASTExtractor):
     """Extended static AST extractor resolving intra-package pure classes, `@dataclass`es, `NamedTuple`s, and integer types."""
 
-    def __init__(self, repo_path: str, exclude_tests: bool = False):
-        super().__init__(repo_path, exclude_tests=exclude_tests)
+    def __init__(
+        self,
+        repo_path: str,
+        exclude_tests: bool = False,
+        *,
+        target_files: Optional[Sequence[Path]] = None,
+    ):
+        super().__init__(
+            repo_path,
+            exclude_tests=exclude_tests,
+            target_files=target_files,
+            eager_sympy_extract=False,
+        )
         self.static_classes: Dict[str, _StaticClassMeta] = {}
         self.qualified_static_classes: Dict[str, _StaticClassMeta] = {}
 
@@ -2575,15 +2586,38 @@ class GenericPackageAdapter:
 
     IS_GENERIC_PACKAGE = True
 
-    def __init__(self, repo_path: str):
+    def __init__(self, repo_path: str, *, file_hint: Optional[str] = None):
         self.repo_path = str(Path(repo_path).resolve())
         self.repo_dir = Path(self.repo_path)
-        self.extractor = _VanguardRepoASTExtractor(self.repo_path, exclude_tests=True).extract()
 
         sidecar_file = ActorDBSidecarSpec.find_sidecar_file(self.repo_dir)
         self.sidecar: Optional[ActorDBSidecarSpec] = (
             ActorDBSidecarSpec.load(sidecar_file) if sidecar_file is not None else None
         )
+
+        self._focused_file_hint: Optional[str] = None
+        target_files: Optional[List[Path]] = None
+        if file_hint and self.sidecar is None:
+            norm_fh = file_hint.replace("\\", "/").lstrip("./")
+            try:
+                cand_fh = (self.repo_dir / norm_fh).resolve()
+            except OSError:
+                cand_fh = None
+            if (
+                cand_fh is not None
+                and cand_fh.is_file()
+                and cand_fh.suffix.lower() == ".py"
+                and cand_fh.is_relative_to(self.repo_dir)
+            ):
+                self._focused_file_hint = cand_fh.relative_to(self.repo_dir).as_posix()
+                target_files = [cand_fh]
+
+        self.extractor = _VanguardRepoASTExtractor(
+            self.repo_path,
+            exclude_tests=True,
+            target_files=target_files,
+        ).extract()
+
         self.REPO_ID = (
             self.sidecar.system_id
             if (self.sidecar and self.sidecar.system_id)
@@ -2698,8 +2732,15 @@ class GenericPackageAdapter:
 
     def _discover_oop_submodels(self) -> List[str]:
         discovered_oop: List[str] = []
+        is_init_hint = bool(
+            self._focused_file_hint
+            and (self._focused_file_hint == "__init__.py" or self._focused_file_hint.endswith("/__init__.py"))
+        )
+        hint_suffix = f"/{self._focused_file_hint}" if (self._focused_file_hint and not is_init_hint) else None
         for cls_name, cls_meta in self.extractor.static_classes.items():
             if cls_name.startswith("_"):
+                continue
+            if hint_suffix and not cls_meta._rel_file.replace("\\", "/").endswith(hint_suffix):
                 continue
             for m_name, (m_fn, _mk, _mc, _md) in cls_meta._own_methods.items():
                 if m_name.startswith("_"):
@@ -2716,14 +2757,33 @@ class GenericPackageAdapter:
 
     def _discover_and_validate_submodels(self) -> None:
         self._oop_submodel_keys = self._discover_oop_submodels()
-        non_init_public: Dict[str, ExtractedFunctionSpec] = {
+        is_init_hint = bool(
+            self._focused_file_hint
+            and (self._focused_file_hint == "__init__.py" or self._focused_file_hint.endswith("/__init__.py"))
+        )
+        hint_suffix = (
+            f"/{self._focused_file_hint}"
+            if (self._focused_file_hint and not is_init_hint and self.sidecar is None)
+            else None
+        )
+        if hint_suffix:
+            focused_public: Dict[str, ExtractedFunctionSpec] = {
+                spec.name: spec
+                for spec in self.extractor.qualified_functions.values()
+                if not spec.name.startswith("_")
+                and spec.rel_file.replace("\\", "/").endswith(hint_suffix)
+                and self._has_value_return(spec.ast_node)
+            }
+        else:
+            focused_public = {}
+        non_init_public: Dict[str, ExtractedFunctionSpec] = focused_public or {
             name: spec
             for name, spec in self.extractor.functions.items()
             if not name.startswith("_")
             and not spec.rel_file.replace("\\", "/").endswith("/__init__.py")
             and self._has_value_return(spec.ast_node)
         }
-        all_public_fns: Dict[str, ExtractedFunctionSpec] = {
+        all_public_fns: Dict[str, ExtractedFunctionSpec] = focused_public or {
             name: spec
             for name, spec in self.extractor.functions.items()
             if not name.startswith("_") and self._has_value_return(spec.ast_node)
@@ -5059,6 +5119,7 @@ class GenericPackageAdapter:
                     raise
 
         symbolic_succeeded = False
+        hybrid_succeeded = False
         target_return_projection: Optional[Dict[str, Any]] = None
         if not self._has_yield_value(fn_spec.ast_node):
             try:
@@ -5080,7 +5141,29 @@ class GenericPackageAdapter:
                 symbolic_succeeded = False
                 target_return_projection = None
 
-        if not symbolic_succeeded:
+        if not symbolic_succeeded and not self._has_yield_value(fn_spec.ast_node):
+            try:
+                nodes_hyb, edges_hyb, bb_hyb, target_return_projection = self._build_hybrid_ssa_l2_nodes(
+                    fn_spec=fn_spec,
+                    clean_body=clean_body,
+                    mod_consts=mod_consts,
+                    active_params=active_params,
+                    fixed_defaults=fixed_defaults,
+                    dtypes_map=dtypes_map,
+                    merged_bounds_map=merged_bounds_map,
+                    nominal_env=nominal_env,
+                    sidecar_sub=sidecar_sub,
+                    target_hint=target_hint,
+                )
+                nodes_list.extend(nodes_hyb)
+                edges_list.extend(edges_hyb)
+                blackbox_callables.update(bb_hyb)
+                hybrid_succeeded = True
+            except Exception:
+                hybrid_succeeded = False
+                target_return_projection = None
+
+        if not symbolic_succeeded and not hybrid_succeeded:
             nodes_bb, edges_bb, bb_map, target_return_projection = self._build_safe_simulation_nodes(
                 fn_spec=fn_spec,
                 clean_body=clean_body,
@@ -5143,7 +5226,11 @@ class GenericPackageAdapter:
         safe_sub_id = submodel_name.replace(".", "__")
         sys_id = (
             f"{self.REPO_ID}_{safe_sub_id}"
-            if (len(self._ordered_submodels) > 1 or submodel_name not in self._ordered_submodels)
+            if (
+                self._focused_file_hint is not None
+                or len(self._ordered_submodels) > 1
+                or submodel_name not in self._ordered_submodels
+            )
             else self.REPO_ID
         )
         metadata: Dict[str, Any] = {
@@ -5157,6 +5244,11 @@ class GenericPackageAdapter:
             "roles_inferred": False,
             "unclassified_leaves": unclassified_leaves,
             "compilation_tier": "L0_L1_SYMBOLIC" if symbolic_succeeded else "L2_SAFE_AST_SIMULATION",
+            "extraction_tier": (
+                "L0_L1_SYMBOLIC"
+                if symbolic_succeeded
+                else ("L0_L1_L2_HYBRID" if hybrid_succeeded else "L2_SAFE_AST_SIMULATION")
+            ),
         }
         if target_return_projection is not None:
             metadata["target_return_projection"] = target_return_projection
@@ -5502,6 +5594,756 @@ class GenericPackageAdapter:
                 )
             )
         return nodes_out, edges_out, target_projection
+
+    _RESERVED_SYM_MATH_NAMES: Set[str] = {
+        "pi",
+        "sqrt",
+        "cbrt",
+        "log",
+        "log10",
+        "log2",
+        "log1p",
+        "exp",
+        "expm1",
+        "sin",
+        "cos",
+        "tan",
+        "asin",
+        "acos",
+        "atan",
+        "atan2",
+        "sinh",
+        "cosh",
+        "tanh",
+        "asinh",
+        "acosh",
+        "atanh",
+        "erf",
+        "erfc",
+        "gamma",
+        "lgamma",
+        "floor",
+        "ceil",
+        "Abs",
+        "Min",
+        "Max",
+        "Piecewise",
+        "sign",
+    }
+
+    @staticmethod
+    def _extract_free_loaded_names(expr_node: ast.AST) -> Set[str]:
+        """Collects `ast.Name(Load)` identifiers in `expr_node`, excluding inner lambda/comprehension targets."""
+        loaded: Set[str] = set()
+
+        def _walk(node: ast.AST, inner_bound: Set[str]) -> None:
+            if isinstance(node, ast.Lambda):
+                lam_b = set(inner_bound)
+                for a in (
+                    list(getattr(node.args, "posonlyargs", []))
+                    + list(node.args.args)
+                    + list(node.args.kwonlyargs)
+                ):
+                    lam_b.add(a.arg)
+                if node.args.vararg is not None:
+                    lam_b.add(node.args.vararg.arg)
+                if node.args.kwarg is not None:
+                    lam_b.add(node.args.kwarg.arg)
+                for d_n in node.args.defaults:
+                    _walk(d_n, inner_bound)
+                for kd_n in node.args.kw_defaults:
+                    if kd_n is not None:
+                        _walk(kd_n, inner_bound)
+                _walk(node.body, lam_b)
+                return
+            if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+                comp_b = set(inner_bound)
+                for gen in node.generators:
+                    _walk(gen.iter, comp_b)
+                    for sub_t in ast.walk(gen.target):
+                        if isinstance(sub_t, ast.Name) and isinstance(sub_t.ctx, ast.Store):
+                            comp_b.add(sub_t.id)
+                    for if_c in gen.ifs:
+                        _walk(if_c, comp_b)
+                if isinstance(node, ast.DictComp):
+                    _walk(node.key, comp_b)
+                    _walk(node.value, comp_b)
+                else:
+                    _walk(node.elt, comp_b)
+                return
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                if node.id not in inner_bound:
+                    loaded.add(node.id)
+                return
+            for child in ast.iter_child_nodes(node):
+                _walk(child, inner_bound)
+
+        _walk(expr_node, set())
+        return loaded
+
+    def _build_hybrid_ssa_l2_nodes(
+        self,
+        *,
+        fn_spec: ExtractedFunctionSpec,
+        clean_body: List[ast.stmt],
+        mod_consts: Dict[str, Any],
+        active_params: List[str],
+        fixed_defaults: Dict[str, Any],
+        dtypes_map: Dict[str, str],
+        merged_bounds_map: Dict[str, Dict[str, Optional[float]]],
+        nominal_env: Dict[str, float],
+        sidecar_sub: Optional[SubmodelSidecarSpec],
+        target_hint: Optional[str],
+    ) -> Tuple[
+        List[Any],
+        List[Tuple[str, str]],
+        Dict[str, Tuple[List[str], Callable[..., Any]]],
+        Optional[Dict[str, Any]],
+    ]:
+        """Decomposes functions mixing symbolic SSA assignments (`L0/L1`) with intermediate `L2` helper calls,
+        enforcing a multi-point compile-time zero-divergence gate (`rel_err <= 1e-7`) against monolithic `L2`.
+        """
+        loc_helpers = self.extractor._per_module_helpers.get(fn_spec.module_key, {})
+        self._verify_static_l2_ast_soundness(
+            fn_spec.ast_node,
+            mod_consts,
+            fixed_defaults,
+            loc_helpers,
+        )
+        qual_fn_key = f"{fn_spec.rel_file}:{fn_spec.name}"
+        sim_fn = self.extractor.build_safe_simulation_callable(
+            qual_fn_key,
+            active_param_order=active_params,
+            fixed_defaults=fixed_defaults,
+            param_data_types=dtypes_map,
+            explicit_spec=fn_spec,
+        )
+        if sim_fn is None:
+            raise ValueError(f"Could not build monolithic L2 reference callable for '{fn_spec.name}'.")
+
+        store_counts: Dict[str, int] = {}
+        for stmt in clean_body:
+            for sub_n in ast.walk(stmt):
+                if isinstance(sub_n, ast.Name) and isinstance(sub_n.ctx, ast.Store):
+                    store_counts[sub_n.id] = store_counts.get(sub_n.id, 0) + 1
+                elif isinstance(sub_n, ast.AugAssign) and isinstance(sub_n.target, ast.Name):
+                    store_counts[sub_n.target.id] = store_counts.get(sub_n.target.id, 0) + 2
+
+        branched_vars: Set[str] = set()
+        for stmt in clean_body:
+            if isinstance(stmt, (ast.If, ast.For, ast.While, ast.Try, ast.With)):
+                for sub_n in ast.walk(stmt):
+                    if isinstance(sub_n, ast.Name) and isinstance(sub_n.ctx, ast.Store):
+                        branched_vars.add(sub_n.id)
+
+        disc_set = {p for p, dt in dtypes_map.items() if dt in ("discrete", "boolean")}
+        compiler = _VanguardASTFunctionToSymPy(
+            {},
+            mod_consts,
+            self.extractor._helper_ast_map,
+            discrete_params=disc_set,
+            local_helpers=loc_helpers,
+        )
+        for p in active_params:
+            compiler.env[p] = sp.Symbol(p, real=True)
+        for fp_k, fp_v in fixed_defaults.items():
+            if isinstance(fp_v, bool):
+                compiler.env[fp_k] = sp.Integer(1 if fp_v else 0)
+            elif isinstance(fp_v, int):
+                compiler.env[fp_k] = sp.Integer(fp_v)
+            elif isinstance(fp_v, float) and math.isfinite(fp_v):
+                compiler.env[fp_k] = sp.Float(fp_v)
+            else:
+                compiler.env[fp_k] = fp_v
+
+        all_sig_set = set(fn_spec.params) | set(fn_spec.kwonly_params)
+        ssa_exprs: Dict[str, Tuple[sp.Expr, int]] = {}
+        l2_nodes: Dict[str, Tuple[List[str], Callable[..., float], int]] = {}
+        const_locals: Dict[str, Any] = {}
+        cur_nom_state: Dict[str, float] = dict(nominal_env)
+        remaining_stmts: List[ast.stmt] = []
+
+        def _is_sound_closed_sym_expr(cand_e: sp.Expr, allowed_ids: Set[str]) -> bool:
+            if cand_e.has(sp.I, sp.zoo, sp.nan, sp.oo, -sp.oo):
+                return False
+            if any(ns is not sp.pi and str(ns) not in allowed_ids for ns in cand_e.atoms(sp.NumberSymbol)):
+                return False
+            if cand_e.atoms(sp.core.function.AppliedUndef):
+                return False
+            return all(s.name in allowed_ids for s in cand_e.free_symbols)
+
+        def _eval_sym_at_state(cand_e: sp.Expr, st_map: Dict[str, float]) -> Optional[float]:
+            subs_d = {sp.Symbol(k, real=True): v for k, v in st_map.items()}
+            for s in cand_e.free_symbols:
+                if s.name in st_map:
+                    subs_d[s] = st_map[s.name]
+            val_ev = cand_e.evalf(subs=subs_d)
+            if getattr(val_ev, "is_real", None) is False:
+                return None
+            try:
+                fv = float(val_ev)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            return fv if math.isfinite(fv) else None
+
+        def _build_scalar_l2_intermediate(
+            var_id: str,
+            rhs_ast: ast.AST,
+            stmt_line: int,
+            known_ordered_actors: List[str],
+        ) -> Tuple[List[str], Callable[..., float], float]:
+            if any(isinstance(sub, (ast.NamedExpr, ast.Yield, ast.YieldFrom)) for sub in ast.walk(rhs_ast)):
+                raise ValueError(f"Stateful expression unsupported for hybrid L2 node '{var_id}'.")
+            loaded_ids = self._extract_free_loaded_names(rhs_ast)
+            deps = [a for a in known_ordered_actors if a in loaded_ids]
+            syn_name = f"__cge_hybrid_{fn_spec.name}_{var_id}"
+            syn_fn_node = ast.FunctionDef(
+                name=syn_name,
+                args=ast.arguments(
+                    posonlyargs=[],
+                    args=[ast.arg(arg=d, annotation=None) for d in deps],
+                    vararg=None,
+                    kwonlyargs=[],
+                    kw_defaults=[],
+                    kwarg=None,
+                    defaults=[],
+                ),
+                body=[ast.Return(value=_py_copy.deepcopy(rhs_ast))],
+                decorator_list=[],
+                returns=None,
+                lineno=stmt_line,
+            )
+            ast.fix_missing_locations(syn_fn_node)
+            syn_fixed = {**fixed_defaults, **const_locals}
+            syn_dtypes = {d: dtypes_map.get(d, "continuous") for d in deps}
+            syn_spec = ExtractedFunctionSpec(
+                name=syn_name,
+                rel_file=fn_spec.rel_file,
+                lineno=stmt_line,
+                end_lineno=getattr(rhs_ast, "end_lineno", stmt_line),
+                params=list(deps),
+                defaults={},
+                docstring="",
+                ast_node=syn_fn_node,
+                module_key=fn_spec.module_key,
+                module_constants=dict(mod_consts),
+                param_data_types=syn_dtypes,
+                fn_aliases=dict(fn_spec.fn_aliases),
+            )
+            self._verify_static_l2_ast_soundness(
+                syn_fn_node,
+                mod_consts,
+                syn_fixed,
+                loc_helpers,
+            )
+            raw_fn = self.extractor.build_safe_simulation_callable(
+                f"{fn_spec.rel_file}:{syn_name}",
+                active_param_order=deps,
+                fixed_defaults=syn_fixed,
+                param_data_types=syn_dtypes,
+                explicit_spec=syn_spec,
+            )
+            if raw_fn is None:
+                raise ValueError(f"Could not synthesize safe L2 callable for intermediate node '{var_id}'.")
+
+            def _scalar_node_fn(*xs: Any) -> float:
+                raw_out = raw_fn(*xs)
+                if isinstance(raw_out, (bool, np.bool_)):
+                    raise TypeError(f"Hybrid intermediate L2 node '{var_id}' returned boolean instead of real scalar.")
+                ok_s, fv_s = self._unwrap_scalar_return(raw_out)
+                if not ok_s or fv_s is None or not math.isfinite(fv_s):
+                    raise ValueError(f"Hybrid intermediate L2 node '{var_id}' returned non-scalar or non-finite value.")
+                return float(fv_s)
+
+            nom_v = _scalar_node_fn(*[cur_nom_state[d] for d in deps])
+            return deps, _scalar_node_fn, nom_v
+
+        for idx_s, stmt in enumerate(clean_body):
+            if (
+                isinstance(stmt, ast.Expr)
+                and isinstance(stmt.value, ast.Constant)
+                and isinstance(stmt.value.value, str)
+            ):
+                continue
+
+            is_single_top_assign = False
+            var_name = ""
+            val_ast: Optional[ast.AST] = None
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                var_name = stmt.targets[0].id
+                val_ast = stmt.value
+                is_single_top_assign = True
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+                var_name = stmt.target.id
+                val_ast = stmt.value
+                is_single_top_assign = True
+
+            if (
+                is_single_top_assign
+                and val_ast is not None
+                and not var_name.startswith("_")
+                and var_name not in all_sig_set
+                and store_counts.get(var_name, 0) == 1
+                and var_name not in branched_vars
+            ):
+                if var_name in self._RESERVED_SYM_MATH_NAMES:
+                    raise ValueError(f"Intermediate variable '{var_name}' collides with reserved math symbol.")
+
+                stmt_line = int(getattr(stmt, "lineno", fn_spec.lineno))
+                known_ordered = list(active_params) + list(ssa_exprs.keys()) + list(l2_nodes.keys())
+                known_set = set(known_ordered)
+
+                # 1. Pure compile-time non-numeric static constant (e.g. `method_tag = "Colebrook"`)
+                ok_lit, lit_val = self.extractor._eval_static_literal(
+                    val_ast,
+                    {**mod_consts, **fixed_defaults, **const_locals},
+                )
+                if ok_lit and not isinstance(lit_val, (int, float, sp.Basic)):
+                    const_locals[var_name] = lit_val
+                    compiler.env[var_name] = lit_val
+                    continue
+
+                # 2. Try symbolic L0/L1 evaluation first
+                saved_disc_len = len(compiler.discontinuities)
+                saved_assert_len = len(compiler.assert_constraints)
+                sym_accepted = False
+                try:
+                    raw_sym = compiler.eval_expr(val_ast)
+                    cand_sym: Optional[sp.Expr] = None
+                    if isinstance(raw_sym, sp.Expr):
+                        cand_sym = raw_sym
+                    elif isinstance(raw_sym, int) and not isinstance(raw_sym, bool):
+                        cand_sym = sp.Integer(raw_sym)
+                    elif isinstance(raw_sym, float) and math.isfinite(raw_sym):
+                        cand_sym = sp.Float(raw_sym)
+                    if cand_sym is not None and _is_sound_closed_sym_expr(cand_sym, known_set):
+                        f_ev = _eval_sym_at_state(cand_sym, cur_nom_state)
+                        if f_ev is not None:
+                            ssa_exprs[var_name] = (cand_sym, stmt_line)
+                            cur_nom_state[var_name] = f_ev
+                            compiler.env[var_name] = sp.Symbol(var_name, real=True)
+                            sym_accepted = True
+                except Exception:
+                    sym_accepted = False
+
+                if sym_accepted:
+                    continue
+
+                del compiler.discontinuities[saved_disc_len:]
+                del compiler.assert_constraints[saved_assert_len:]
+
+                # 3. Synthesize verified scalar L2 intermediate node
+                deps_l2, fn_l2, nom_l2 = _build_scalar_l2_intermediate(
+                    var_id=var_name,
+                    rhs_ast=val_ast,
+                    stmt_line=stmt_line,
+                    known_ordered_actors=known_ordered,
+                )
+                l2_nodes[var_name] = (deps_l2, fn_l2, stmt_line)
+                cur_nom_state[var_name] = nom_l2
+                compiler.env[var_name] = sp.Symbol(var_name, real=True)
+                continue
+
+            remaining_stmts = clean_body[idx_s:]
+            break
+
+        if not l2_nodes:
+            raise ValueError("No intermediate L2 nodes extracted; deferring to pure symbolic or monolithic L2.")
+
+        for rem_s in remaining_stmts:
+            if any(isinstance(sub_g, (ast.Raise, ast.Assert)) for sub_g in ast.walk(rem_s)):
+                raise ValueError(
+                    f"Post-intermediate raise/assert guard in '{fn_spec.name}' cannot be stripped in hybrid mode."
+                )
+
+        ret_val = compiler.compile_statements(remaining_stmts, dict(compiler.env)) if remaining_stmts else None
+        ret_lineno = getattr(remaining_stmts[-1], "lineno", fn_spec.end_lineno) if remaining_stmts else fn_spec.end_lineno
+        ret_key_lines = self._extract_return_dict_key_lines(clean_body)
+
+        computed_sym_exprs: Dict[str, Tuple[sp.Expr, int]] = dict(ssa_exprs)
+        proj_by_node_id: Dict[str, Dict[str, Any]] = {}
+        output_node_ids: List[str] = []
+
+        if isinstance(ret_val, dict):
+            for k_raw, v_raw in ret_val.items():
+                if not isinstance(k_raw, str):
+                    continue
+                k_name = k_raw.strip()
+                if not k_name or k_name in active_params or k_name in self._RESERVED_SYM_MATH_NAMES:
+                    continue
+                if isinstance(v_raw, (int, float)) and not isinstance(v_raw, bool):
+                    v_expr = sp.Float(float(v_raw))
+                elif isinstance(v_raw, sp.Expr):
+                    v_expr = v_raw
+                else:
+                    continue
+                if (k_name in computed_sym_exprs or k_name in l2_nodes) and v_expr == sp.Symbol(k_name, real=True):
+                    output_node_ids.append(k_name)
+                    continue
+                if k_name in l2_nodes:
+                    raise ValueError(f"Output dict key '{k_name}' collides with intermediate L2 node.")
+                computed_sym_exprs[k_name] = (v_expr, ret_key_lines.get(k_name, ret_lineno))
+                output_node_ids.append(k_name)
+            if not output_node_ids:
+                raise ValueError(f"Returned dictionary in '{fn_spec.name}' contained zero numeric/symbolic metrics.")
+            default_target = output_node_ids[-1]
+
+        elif isinstance(ret_val, _SymbolicInstance):
+            sym_fields: List[Tuple[Tuple[str, ...], sp.Expr, bool]] = []
+
+            def _collect_hyb_attrs(s_inst: _SymbolicInstance, prefix: Tuple[str, ...], depth: int) -> None:
+                for f_k, f_v in s_inst.fields.items():
+                    if f_k.startswith("_"):
+                        continue
+                    cur_p = prefix + (f_k,)
+                    if isinstance(f_v, sp.Expr):
+                        sym_fields.append((cur_p, f_v, len(f_v.free_symbols) > 0))
+                    elif isinstance(f_v, (int, float)) and not isinstance(f_v, bool) and math.isfinite(float(f_v)):
+                        sym_fields.append((cur_p, sp.Float(float(f_v)), False))
+                    elif depth > 1 and isinstance(f_v, _SymbolicInstance):
+                        _collect_hyb_attrs(f_v, cur_p, depth - 1)
+
+            _collect_hyb_attrs(ret_val, (), 2)
+            non_echo_fields = [it for it in sym_fields if "__".join(it[0]) not in active_params]
+            eff_sym_fields = non_echo_fields if non_echo_fields else sym_fields
+            if not eff_sym_fields:
+                raise ValueError(f"Symbolic instance in '{fn_spec.name}' contained zero scalar/symbolic attributes.")
+
+            added_inst_nodes: List[Tuple[str, bool]] = []
+            for path_t, f_expr, has_vars in eff_sym_fields:
+                raw_nid = "__".join(path_t)
+                nid = f"out_{raw_nid}" if raw_nid in active_params else raw_nid
+                if (nid in computed_sym_exprs or nid in l2_nodes) and f_expr == sp.Symbol(nid, real=True):
+                    proj_by_node_id[nid] = {"kind": "attr_path", "attrs": list(path_t)}
+                    added_inst_nodes.append((nid, has_vars))
+                    output_node_ids.append(nid)
+                    continue
+                if nid in computed_sym_exprs or nid in l2_nodes:
+                    nid = f"{fn_spec.name}_{nid}"
+                if nid in self._RESERVED_SYM_MATH_NAMES or nid in l2_nodes:
+                    raise ValueError(f"Output attribute node '{nid}' collides with reserved/L2 identifier.")
+                computed_sym_exprs[nid] = (f_expr, ret_lineno)
+                proj_by_node_id[nid] = {"kind": "attr_path", "attrs": list(path_t)}
+                added_inst_nodes.append((nid, has_vars))
+                output_node_ids.append(nid)
+
+            varying_nids = [nid for nid, hv in added_inst_nodes if hv]
+            default_target = varying_nids[0] if varying_nids else added_inst_nodes[0][0]
+
+        elif isinstance(ret_val, tuple):
+            t_len = len(ret_val)
+            if t_len == 0:
+                raise ValueError(f"Empty tuple return in '{fn_spec.name}'.")
+            slot_names = self._extract_return_tuple_slot_names(clean_body, t_len)
+            tuple_slots: List[Tuple[int, str, sp.Expr, bool]] = []
+            for s_idx, elt_v in enumerate(ret_val):
+                if isinstance(elt_v, sp.Expr):
+                    s_expr = elt_v
+                    has_v = len(s_expr.free_symbols) > 0
+                elif isinstance(elt_v, (int, float)) and not isinstance(elt_v, bool) and math.isfinite(float(elt_v)):
+                    s_expr = sp.Float(float(elt_v))
+                    has_v = False
+                else:
+                    continue
+                if s_idx in slot_names and slot_names[s_idx][0] not in active_params:
+                    cand_nid, s_line = slot_names[s_idx]
+                else:
+                    cand_nid = f"{fn_spec.name}_out_{s_idx}"
+                    s_line = ret_lineno
+                if (cand_nid in computed_sym_exprs or cand_nid in l2_nodes) and s_expr != sp.Symbol(cand_nid, real=True):
+                    cand_nid = f"{fn_spec.name}_out_{s_idx}"
+                if cand_nid in self._RESERVED_SYM_MATH_NAMES:
+                    raise ValueError(f"Tuple slot '{cand_nid}' collides with reserved math identifier.")
+                tuple_slots.append((s_idx, cand_nid, s_expr, has_v))
+                if not ((cand_nid in computed_sym_exprs or cand_nid in l2_nodes) and s_expr == sp.Symbol(cand_nid, real=True)):
+                    if cand_nid in l2_nodes:
+                        raise ValueError(f"Tuple output '{cand_nid}' collides with intermediate L2 node.")
+                    computed_sym_exprs[cand_nid] = (s_expr, s_line)
+                proj_by_node_id[cand_nid] = {"kind": "tuple_index", "index": s_idx, "tuple_len": t_len}
+                output_node_ids.append(cand_nid)
+
+            if not tuple_slots:
+                raise ValueError(f"Tuple return in '{fn_spec.name}' contained zero symbolic/numeric slots.")
+            varying_t = [nid for _i, nid, _e, hv in tuple_slots if hv]
+            default_target = varying_t[0] if varying_t else tuple_slots[0][1]
+
+        elif isinstance(ret_val, (sp.Expr, int, float)) and not isinstance(ret_val, bool):
+            r_expr = ret_val if isinstance(ret_val, sp.Expr) else sp.Float(float(ret_val))
+            if isinstance(r_expr, sp.Symbol) and (r_expr.name in computed_sym_exprs or r_expr.name in l2_nodes):
+                default_target = r_expr.name
+                output_node_ids.append(default_target)
+            else:
+                out_name = (
+                    sidecar_sub.target
+                    if (
+                        sidecar_sub
+                        and sidecar_sub.target
+                        and sidecar_sub.target not in computed_sym_exprs
+                        and sidecar_sub.target not in l2_nodes
+                        and sidecar_sub.target not in active_params
+                    )
+                    else fn_spec.name
+                )
+                if out_name in active_params or out_name in l2_nodes or out_name in self._RESERVED_SYM_MATH_NAMES:
+                    out_name = f"{fn_spec.name}_out"
+                computed_sym_exprs[out_name] = (r_expr, ret_lineno)
+                default_target = out_name
+                output_node_ids.append(default_target)
+        else:
+            raise ValueError(f"Unsupported hybrid return value in '{fn_spec.name}'.")
+
+        if not computed_sym_exprs or not l2_nodes:
+            raise ValueError("Hybrid decomposition requires >= 1 symbolic node and >= 1 intermediate L2 node.")
+
+        all_computed_ids = set(computed_sym_exprs.keys()) | set(l2_nodes.keys())
+        for raw_stmt in fn_spec.ast_node.body:
+            if any(isinstance(sub_ra, (ast.Raise, ast.Assert)) for sub_ra in ast.walk(raw_stmt)):
+                if self._extract_free_loaded_names(raw_stmt) & all_computed_ids:
+                    raise ValueError(
+                        f"Runtime raise/assert guard in '{fn_spec.name}' depends on intermediate computed actor(s); "
+                        "falling back to monolithic L2."
+                    )
+
+        chosen_target = default_target
+        if sidecar_sub and sidecar_sub.target and sidecar_sub.target in all_computed_ids:
+            chosen_target = sidecar_sub.target
+        elif target_hint and target_hint in all_computed_ids:
+            chosen_target = target_hint
+
+        target_projection = proj_by_node_id.get(chosen_target)
+
+        # Hard Soundness Gate (b) across all symbolic nodes
+        all_known_ids = set(active_params) | all_computed_ids
+        for cid, (c_expr, _) in computed_sym_exprs.items():
+            if not _is_sound_closed_sym_expr(c_expr, all_known_ids):
+                raise ValueError(f"Hybrid soundness gate rejected symbolic node '{cid}'.")
+
+        dep_dag = nx.DiGraph()
+        for cid in computed_sym_exprs:
+            dep_dag.add_node(cid)
+        for lid in l2_nodes:
+            dep_dag.add_node(lid)
+
+        edges_out: List[Tuple[str, str]] = []
+        for cid, (c_expr, _) in computed_sym_exprs.items():
+            for sym in sorted(c_expr.free_symbols, key=lambda s: s.name):
+                sname = sym.name
+                if sname in all_known_ids and sname != cid:
+                    edges_out.append((sname, cid))
+                    if sname in all_computed_ids:
+                        dep_dag.add_edge(sname, cid)
+
+        for lid, (deps_l, _fn_l, _line_l) in l2_nodes.items():
+            for dep_id in deps_l:
+                if dep_id in all_known_ids and dep_id != lid:
+                    edges_out.append((dep_id, lid))
+                    if dep_id in all_computed_ids:
+                        dep_dag.add_edge(dep_id, lid)
+
+        if not nx.is_directed_acyclic_graph(dep_dag):
+            raise ValueError(f"Hybrid dependency graph in '{fn_spec.name}' contains a cycle.")
+
+        topo_computed = list(nx.topological_sort(dep_dag))
+
+        # Round-trip compile symbolic expressions (`str -> sympify -> lambdify`) matching ActorDBOracle evaluation
+        sym_lookup = {aid: sp.Symbol(aid, real=True) for aid in all_known_ids}
+        parse_locals: Dict[str, Any] = {
+            "pi": sp.pi,
+            "sqrt": sp.sqrt,
+            "cbrt": lambda x: sp.real_root(x, 3),
+            "log": sp.log,
+            "log10": lambda x: sp.log(x, 10),
+            "log2": lambda x: sp.log(x, 2),
+            "log1p": lambda x: sp.log(1 + x),
+            "exp": sp.exp,
+            "expm1": lambda x: sp.exp(x) - 1,
+            "sin": sp.sin,
+            "cos": sp.cos,
+            "tan": sp.tan,
+            "asin": sp.asin,
+            "acos": sp.acos,
+            "atan": sp.atan,
+            "atan2": sp.atan2,
+            "sinh": sp.sinh,
+            "cosh": sp.cosh,
+            "tanh": sp.tanh,
+            "asinh": sp.asinh,
+            "acosh": sp.acosh,
+            "atanh": sp.atanh,
+            "erf": sp.erf,
+            "erfc": sp.erfc,
+            "gamma": sp.gamma,
+            "lgamma": sp.loggamma,
+            "floor": sp.floor,
+            "ceil": sp.ceiling,
+            "Abs": sp.Abs,
+            "Min": sp.Min,
+            "Max": sp.Max,
+            "Piecewise": sp.Piecewise,
+            "sign": sp.sign,
+            **sym_lookup,
+        }
+        compiled_sym_evals: Dict[str, Tuple[List[str], Callable[..., Any], sp.Expr]] = {}
+        for cid, (c_expr, _) in computed_sym_exprs.items():
+            expr_s = str(c_expr)
+            reparsed = sp.sympify(expr_s, locals=parse_locals)
+            if not isinstance(reparsed, sp.Expr) or not _is_sound_closed_sym_expr(reparsed, all_known_ids):
+                raise ValueError(f"Round-trip sympify failed soundness check for '{cid}'.")
+            arg_ids = sorted(s.name for s in reparsed.free_symbols)
+            fn_num = sp.lambdify([sym_lookup[a] for a in arg_ids], reparsed, modules=["math"])
+            compiled_sym_evals[cid] = (arg_ids, fn_num, reparsed)
+
+        def _eval_hybrid_dag(leaf_map: Dict[str, float]) -> Dict[str, float]:
+            st = dict(leaf_map)
+            for nid in topo_computed:
+                if nid in compiled_sym_evals:
+                    arg_ids, fn_num, reparsed = compiled_sym_evals[nid]
+                    try:
+                        raw_v = fn_num(*[st[a] for a in arg_ids])
+                        fv = float(raw_v)
+                    except Exception:
+                        fv_alt = _eval_sym_at_state(reparsed, st)
+                        if fv_alt is None:
+                            raise ValueError(f"Symbolic evaluation failed on '{nid}'.") from None
+                        fv = fv_alt
+                else:
+                    deps_l, fn_l, _ = l2_nodes[nid]
+                    fv = float(fn_l(*[st[d] for d in deps_l]))
+                if not math.isfinite(fv):
+                    raise ValueError(f"Non-finite state at node '{nid}'.")
+                st[nid] = fv
+            return st
+
+        def _assert_hybrid_matches_mono(leaf_map: Dict[str, float], raw_mono: Any) -> float:
+            st_hyb = _eval_hybrid_dag(leaf_map)
+            worst_err = 0.0
+            check_targets = list(dict.fromkeys([chosen_target, *output_node_ids]))
+            for out_id in check_targets:
+                proj_out = proj_by_node_id.get(out_id)
+                if proj_out is None and out_id == chosen_target:
+                    proj_out = target_projection
+                ok_m, fv_m = self.project_return_value(raw_mono, proj_out, out_id)
+                if not ok_m or fv_m is None or not math.isfinite(fv_m):
+                    raise ValueError(f"Monolithic L2 return could not project output '{out_id}'.")
+                fv_h = st_hyb[out_id]
+                denom = max(abs(fv_m), abs(fv_h), 1e-12)
+                rel_e = abs(fv_h - fv_m) / denom
+                if rel_e > 1e-7:
+                    raise ValueError(
+                        f"Hybrid-vs-Monolithic L2 divergence on '{out_id}': hyb={fv_h} vs mono={fv_m} (rel={rel_e:.3e})."
+                    )
+                if rel_e > worst_err:
+                    worst_err = rel_e
+            return worst_err
+
+        # 1. Exact check at nominal point
+        ordered_params = list(active_params)
+        nom_raw_mono = sim_fn(*[nominal_env[p] for p in ordered_params])
+        nom_state_hyb = _eval_hybrid_dag(nominal_env)
+        max_rel_err_obs = _assert_hybrid_matches_mono(nominal_env, nom_raw_mono)
+
+        # 2. Multi-point perturbation cross-check (0-divergence compile-time gate)
+        probe_scales = (0.98, 1.02, 0.65, 0.85, 1.15, 1.45, 0.35, 2.15, 0.50, 1.75, -0.75, 2.85)
+        valid_perturbed_count = 0
+        for p_idx, scale in enumerate(probe_scales):
+            p_map: Dict[str, float] = {}
+            for j_idx, p_id in enumerate(ordered_params):
+                base_v = nominal_env[p_id]
+                dt_p = dtypes_map[p_id]
+                b_p = merged_bounds_map[p_id]
+                lb_p, ub_p = b_p.get("min"), b_p.get("max")
+                if scale < 0.0:
+                    cand_v = (base_v * scale) if (lb_p is None and abs(base_v) > 1e-9) else (base_v * 1.25 + 0.15)
+                else:
+                    eff_scale = scale if (j_idx + p_idx) % 2 == 0 else (2.0 - scale if scale < 1.8 else 0.75)
+                    cand_v = base_v * eff_scale if abs(base_v) > 1e-9 else (0.05 * (p_idx + 1))
+                if lb_p is not None and ub_p is not None and ub_p > lb_p:
+                    frac_p = ((p_idx + 1) * 0.13 + j_idx * 0.29) % 0.8 + 0.1
+                    cand_v = lb_p + frac_p * (ub_p - lb_p)
+                elif lb_p is not None and cand_v <= lb_p:
+                    cand_v = lb_p + max(0.1, 0.25 * (p_idx + 1))
+                elif ub_p is not None and cand_v >= ub_p:
+                    cand_v = ub_p - max(0.1, 0.25 * (p_idx + 1))
+                if dt_p == "boolean":
+                    cand_v = float(p_idx % 2)
+                elif dt_p == "discrete":
+                    cand_v = float(int(round(cand_v)))
+                    if lb_p is not None and cand_v < lb_p:
+                        cand_v = float(int(math.ceil(lb_p)))
+                    if ub_p is not None and cand_v > ub_p:
+                        cand_v = float(int(math.floor(ub_p)))
+                p_map[p_id] = cand_v
+
+            try:
+                p_raw_mono = sim_fn(*[p_map[p] for p in ordered_params])
+            except (UnsupportedSimulationConstructError, NameError, TypeError):
+                raise
+            except Exception:
+                continue
+
+            ok_p_chk, fv_p_chk = self.project_return_value(p_raw_mono, target_projection, chosen_target)
+            if not ok_p_chk:
+                raise TypeError(
+                    f"Monolithic L2 return switched to non-scalar/unprojectable type on perturbed point in '{fn_spec.name}'."
+                )
+            if fv_p_chk is None or not math.isfinite(fv_p_chk):
+                continue
+
+            err_pt = _assert_hybrid_matches_mono(p_map, p_raw_mono)
+            if err_pt > max_rel_err_obs:
+                max_rel_err_obs = err_pt
+            valid_perturbed_count += 1
+
+        if ordered_params:
+            min_perturbed = 1 if all(dtypes_map.get(p) == "boolean" for p in ordered_params) else 2
+            if valid_perturbed_count < min_perturbed:
+                raise ValueError(
+                    f"Hybrid gate in '{fn_spec.name}' verified only {valid_perturbed_count} perturbed point(s) "
+                    f"(required >= {min_perturbed}); falling back to monolithic L2."
+                )
+
+        pkg_rel = self._pkg_rel_file(fn_spec.rel_file)
+        nodes_out: List[Any] = []
+        bb_out: Dict[str, Tuple[List[str], Callable[..., Any]]] = {}
+        samples_tested = 1 + valid_perturbed_count
+
+        for nid in topo_computed:
+            cat_n = "target" if nid == chosen_target else "state"
+            if nid in computed_sym_exprs:
+                c_expr, c_line = computed_sym_exprs[nid]
+                nodes_out.append(
+                    make_verified_node(
+                        node_id=nid,
+                        category=cat_n,
+                        rel_file=pkg_rel,
+                        entity=fn_spec.name,
+                        lineno=c_line,
+                        current_value=nom_state_hyb.get(nid, 0.0),
+                        symbolic_expr=str(c_expr),
+                    )
+                )
+            else:
+                deps_l, fn_l, l_line = l2_nodes[nid]
+                node_l2 = make_verified_node(
+                    node_id=nid,
+                    category=cat_n,
+                    rel_file=pkg_rel,
+                    entity=fn_spec.name,
+                    lineno=l_line,
+                    current_value=nom_state_hyb.get(nid, 0.0),
+                    symbolic_expr=None,
+                )
+                node_l2.fidelity = {
+                    "level": "L2_SAFE_AST_SIMULATION",
+                    "verified": True,
+                    "empirical_approximation": True,
+                    "max_rel_error": max_rel_err_obs,
+                    "samples_tested": samples_tested,
+                }
+                nodes_out.append(node_l2)
+                bb_out[nid] = (list(deps_l), fn_l)
+
+        return nodes_out, edges_out, bb_out, target_projection
 
     @staticmethod
     def _eval_static_branch_truth(test_node: ast.AST, static_env: Dict[str, Any]) -> Optional[bool]:

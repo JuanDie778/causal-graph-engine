@@ -8,20 +8,9 @@ from .prover import prove_on_graph
 from .regime_auditor import audit_regimes_on_graph
 
 SERVER_INSTRUCTIONS = (
-    "ActorDB Causal Mathematical Oracle (Zero-Hallucination Engine). "
-    "Use `cge_trace` to inspect causal lineage, total derivatives, and dead nodes (T1); "
-    "`cge_do` to execute Pearlian counterfactual interventions do(X=x) with graph surgery; "
-    "`cge_solve` to compute certified optimal policies under hard constraints (or Minimal IIS if infeasible); "
-    "`cge_prove` to formally verify invariants (`PROVEN`, `SAMPLED_VERIFIED`, or `FALSIFIED` with exact "
-    "counterexample); and `cge_audit_regimes` to extract cross-module piecewise transition surfaces, certify "
-    "jump discontinuities (`CERTIFIED_CLIFF` verified against live Python execution), >100% marginal rate traps, "
-    "and unreachable branches (`UNREACHABLE_BRANCH`), with optional prescriptive cliff-elimination synthesis. "
-    "`source_path` accepts any multi-module Python package directory (with optional `actordb.yaml` "
-    "declarative sidecar or `generic://<dir>[:submodel]`), specialized adapter IDs (`supplychainpy_mini`, "
-    "`economic_dispatch`, `loan_tax_engine`, `quantecon_cournot_solow`, `epidemiology_seir`), `:submodel` selectors, "
-    "`.py` modules, JSON IR files, or inline Python source. On zero-config packages without `actordb.yaml`, pass "
-    "`modifiable_controls` (and optional `control_bounds`) to `cge_solve` to specify decision levers without "
-    "hallucination."
+    "ActorDB (`cge_trace`, `cge_do`, `cge_solve`, `cge_prove`, `cge_audit_regimes`). "
+    "`source_path`: `'pkg.mod:fn'`, `'pkg.mod:Class.method'`, `'path/mod.py:fn'`. "
+    "Pass `context` for point eval, `mode='spine'` on big graphs, `modifiable_controls` in `cge_solve`."
 )
 
 default_oracle: ActorDBOracle = ActorDBOracle()
@@ -35,6 +24,7 @@ def cge_trace(
     graph_data: Optional[Dict[str, Any]] = None,
     mode: Literal["full", "spine"] = "full",
     max_depth: Optional[int] = None,
+    context: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     return default_oracle.trace(
         target_id=target_id,
@@ -44,6 +34,7 @@ def cge_trace(
         graph_data=graph_data,
         mode=mode,
         max_depth=max_depth,
+        context=context,
     )
 
 

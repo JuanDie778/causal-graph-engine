@@ -139,9 +139,12 @@ def test_system_prompt_strict_base_parity() -> None:
 
     assert p_a0 == p_a0_ignored_instr
     assert fake_mcp_instr not in p_a0
+    assert "pkg.mod:fn" not in p_a0
     assert p_a1.startswith(p_a0)
     assert p_a2 == p_a1
     assert fake_mcp_instr in p_a1
+    for expected_token in ("pkg.mod:fn", "pkg.mod:Class.method", "path/mod.py:fn", "target_id", "UNSUPPORTED"):
+        assert expected_token in p_a1
 
 
 def test_a2_governed_overlay_hook_and_validation(tmp_path: Path) -> None:
@@ -1517,12 +1520,12 @@ def test_e2e_real_mcp_stdio_dry_run_mock_cli(tmp_path: Path) -> None:
     assert manifest["task_ids"] == list(DRY_RUN_TASK_IDS)
     assert manifest["max_total_tokens"] == 250_000
     assert manifest["budget_exhausted"] is False
+    assert manifest["mcp_tools_filter"] == ["cge_trace", "cge_do", "cge_solve", "cge_prove"]
     assert set(manifest["discovered_mcp_tools_by_arm"]["A1"]) == {
         "cge_trace",
         "cge_do",
         "cge_solve",
         "cge_prove",
-        "cge_audit_regimes",
     }
 
     traces = e2_report.load_traces_jsonl(out_dir / "traces.jsonl")
@@ -1544,21 +1547,43 @@ def test_e2e_real_mcp_stdio_dry_run_mock_cli(tmp_path: Path) -> None:
     assert any(c["name"] == "cge_trace" and c["category"] == "mcp" for c in by_key[("A1", "STOCK_Q2_PUB")]["tool_trace"])
     assert any(c["name"] == "cge_do" and c["category"] == "mcp" for c in by_key[("A1", "FLUIDS_Q4_PUB")]["tool_trace"])
 
-    # Verify summary.json and summary.md generated cleanly
+    # Formal certification telemetry: A0 has 0 oracle seals; in mock mode A1 gets PROVEN on pure-L0 EOQ
+    # and honest SAMPLED_VERIFIED on mock `do(m=12.0)` where L2 `fd` remains evaluated
+    assert by_key[("A0", "STOCK_Q2_PUB")]["oracle_seals_observed"] == []
+    assert by_key[("A0", "STOCK_Q2_PUB")]["has_deductive_oracle_seal"] is False
+    assert by_key[("A0", "STOCK_Q2_PUB")]["has_formal_oracle_seal"] is False
+    assert by_key[("A1", "STOCK_Q2_PUB")]["oracle_seals_observed"] == ["PROVEN"]
+    assert by_key[("A1", "STOCK_Q2_PUB")]["primary_oracle_seal"] == "PROVEN"
+    assert by_key[("A1", "STOCK_Q2_PUB")]["has_deductive_oracle_seal"] is True
+    assert by_key[("A1", "FLUIDS_Q4_PUB")]["oracle_seals_observed"] == ["SAMPLED_VERIFIED"]
+    assert by_key[("A1", "FLUIDS_Q4_PUB")]["primary_oracle_seal"] == "SAMPLED_VERIFIED"
+    assert by_key[("A1", "FLUIDS_Q4_PUB")]["has_deductive_oracle_seal"] is False
+    assert by_key[("A1", "FLUIDS_Q4_PUB")]["has_formal_oracle_seal"] is True
+
+    # Verify summary.json and summary.md generated cleanly (including descriptive formal certification)
     summary = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
     assert summary["arms"]["A0"]["global"]["mean"] == 1.0
     assert summary["arms"]["A1"]["global"]["mean"] == 1.0
+    assert summary["arms"]["A0"]["operational"]["formal_certification"]["deductive_backed_rate"] == 0.0
+    assert summary["arms"]["A0"]["operational"]["formal_certification"]["formal_backed_rate"] == 0.0
+    assert summary["arms"]["A1"]["operational"]["formal_certification"]["deductive_backed_rate"] == 0.5
+    assert summary["arms"]["A1"]["operational"]["formal_certification"]["formal_backed_rate"] == 1.0
+    assert summary["arms"]["A1"]["operational"]["formal_certification"]["correct_deductive_share"] == 0.5
+    assert summary["arms"]["A1"]["operational"]["formal_certification"]["correct_formal_share"] == 1.0
     assert summary["hypotheses"]["H3"]["includes_thinking_tokens"] is True
     assert summary["hypotheses"]["H1"]["mcnemar"]["task_level"]["n_tasks"] == 2
     assert len(summary["hypotheses"]["H1"]["mcnemar"]["by_repetition"]) == 1
     assert (out_dir / "summary.md").is_file()
+    md_txt = (out_dir / "summary.md").read_text(encoding="utf-8")
+    assert "Formal Certification & Epistemic Provenance (Descriptive)" in md_txt
 
-    # Also verify optional --mcp-tools 4-tool subset ablation AND live sandbox jail over real stdio
+    # Also verify `--mcp-tools all` (allowed_mcp_tools=None) exposes all 5 server tools including cge_audit_regimes,
+    # and live sandbox jail blocks escaping workspace over real stdio
     spec_amort = FROZEN_CORPUS_BY_ID["amortization"]
     with ArmSessionToolbox(
         "A1",
         spec_amort,
-        allowed_mcp_tools=("cge_trace", "cge_do", "cge_solve", "cge_prove"),
+        allowed_mcp_tools=None,
     ) as tb_ablation:
         assert tb_ablation.mcp_bridge is not None
         assert {t.name for t in tb_ablation.mcp_bridge.tools} == {
@@ -1566,6 +1591,7 @@ def test_e2e_real_mcp_stdio_dry_run_mock_cli(tmp_path: Path) -> None:
             "cge_do",
             "cge_solve",
             "cge_prove",
+            "cge_audit_regimes",
         }
         cat, res_escape, _ = tb_ablation.execute_tool(
             "cge_trace",

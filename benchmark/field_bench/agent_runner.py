@@ -85,6 +85,23 @@ DEFAULT_MAX_TOOL_TURNS = 12
 DEFAULT_MAX_TOKENS_PER_TASK = 60_000
 DEFAULT_TOOL_TIMEOUT = 25.0
 DEFAULT_MCP_TIMEOUT = 45.0
+DEFAULT_E2_MCP_TOOLS: Tuple[str, ...] = ("cge_trace", "cge_do", "cge_solve", "cge_prove")
+
+FORMAL_ORACLE_SEALS: Tuple[str, ...] = (
+    "PROVEN",
+    "CERTIFIED_OPTIMAL",
+    "INFEASIBLE_CERTIFIED",
+    "SAMPLED_VERIFIED",
+)
+DEDUCTIVE_ORACLE_SEALS: frozenset[str] = frozenset(
+    {"PROVEN", "CERTIFIED_OPTIMAL", "INFEASIBLE_CERTIFIED"}
+)
+_PRIMARY_SEAL_PRIORITY: Tuple[str, ...] = (
+    "CERTIFIED_OPTIMAL",
+    "INFEASIBLE_CERTIFIED",
+    "PROVEN",
+    "SAMPLED_VERIFIED",
+)
 
 FORMAT_REPAIR_PROMPT = (
     "Your previous message was not a valid JSON envelope matching the required schema. "
@@ -94,15 +111,20 @@ FORMAT_REPAIR_PROMPT = (
 )
 
 __all__ = [
+    "DEDUCTIVE_ORACLE_SEALS",
+    "DEFAULT_E2_MCP_TOOLS",
     "DRY_RUN_MAX_TOTAL_TOKENS",
     "DRY_RUN_TASK_IDS",
+    "FORMAL_ORACLE_SEALS",
     "FORMAT_REPAIR_PROMPT",
     "ParsedAgentEnvelope",
     "RunnerConfig",
     "build_system_prompt",
+    "extract_formal_seals_from_mcp_result",
     "group_tasks_into_sessions",
     "load_selected_tasks",
     "parse_agent_final_response",
+    "resolve_effective_mcp_tools",
     "run_benchmark",
 ]
 
@@ -142,7 +164,7 @@ class RunnerConfig:
     mcp_timeout: float = DEFAULT_MCP_TIMEOUT
     base_seed: int = 2026
     thinking_budget: Optional[int] = None
-    mcp_tools: Optional[Tuple[str, ...]] = None
+    mcp_tools: Optional[Tuple[str, ...]] = DEFAULT_E2_MCP_TOOLS
     governed_overlays_dir: Optional[Path] = None
     allow_dirty: bool = False
     tasks_dir: Path = FIELD_BENCH_DIR
@@ -203,13 +225,47 @@ def build_system_prompt(
     norm_arm = arm.upper()
     if norm_arm in ("A1", "A2") and mcp_instructions:
         mcp_block = (
-            "\nADDITIONAL MCP ORACLE TOOLS AVAILABLE IN THIS SESSION:\n"
+            "\nMCP ORACLE TOOLS:\n"
             f"{mcp_instructions.strip()}\n"
-            "When passing `source_path` to MCP tools, use relative paths within '.' "
-            "(for example `.:function_name` or `path/to/module.py:ClassName.method_name`).\n"
+            "- `source_path` accepts `'pkg.mod:fn'`, `'pkg.mod:Class.method'`, or `'path/mod.py:fn'` directly.\n"
+            "- For lineage/dead nodes, total derivatives, `do(...)`, constrained optimization/IIS, or formal invariants, "
+            "call the matching `cge_*` tool directly (passing explicit `target_id` when a specific output/component is "
+            "requested) instead of coding finite differences or manual solvers in `run_python` first; use "
+            "`read_file`/`run_python` for docstrings/CLI, signatures, or if `cge_*` returns `UNSUPPORTED`.\n"
         )
         return base_block + mcp_block
     return base_block
+
+
+def resolve_effective_mcp_tools(mcp_tools: Optional[Sequence[str]]) -> Optional[Tuple[str, ...]]:
+    """Resolves ``RunnerConfig.mcp_tools``, mapping ``None`` or ``('all',)`` to all server tools."""
+    if mcp_tools is None:
+        return None
+    cleaned = tuple(str(t).strip() for t in mcp_tools if str(t).strip())
+    if not cleaned:
+        return None
+    if len(cleaned) == 1 and cleaned[0].lower() == "all":
+        return None
+    if any(item.lower() == "all" for item in cleaned):
+        raise ValueError("Cannot combine 'all' with explicit tool names in --mcp-tools.")
+    return cleaned
+
+
+def extract_formal_seals_from_mcp_result(res_dict: Any) -> List[str]:
+    """Extracts canonical formal oracle seals from a non-error MCP tool response dictionary."""
+    if not isinstance(res_dict, dict):
+        return []
+    status_upper = str(res_dict.get("status") or "").strip().upper()
+    if status_upper in ("ERROR", "TIMEOUT") or res_dict.get("error_code"):
+        return []
+    found: set[str] = set()
+    for key in ("certificate_status", "seal", "status"):
+        val = res_dict.get(key)
+        if isinstance(val, str):
+            norm = val.strip().upper()
+            if norm in FORMAL_ORACLE_SEALS:
+                found.add(norm)
+    return [s for s in FORMAL_ORACLE_SEALS if s in found]
 
 
 def _extract_balanced_json_objects(text: str) -> List[str]:
@@ -709,6 +765,12 @@ def _run_single_task_in_session(
                 if is_err and err_code:
                     sandbox_errors.append(f"{tc.name}:{err_code}")
 
+                call_formal_seals = (
+                    extract_formal_seals_from_mcp_result(res_dict)
+                    if (category == "mcp" and not is_err)
+                    else []
+                )
+
                 tool_trace.append(
                     {
                         "tool_turn": tool_turns_used,
@@ -719,6 +781,7 @@ def _run_single_task_in_session(
                         "latency_seconds": t_call_elapsed,
                         "is_error": is_err,
                         "error_code": err_code,
+                        "formal_seals": call_formal_seals,
                         "output_chars": len(res_json),
                         "output_preview": res_json[:600],
                     }
@@ -813,6 +876,16 @@ def _run_single_task_in_session(
         or task.ground_truth.get("is_feasible") is False
     )
 
+    observed_seal_set: set[str] = set()
+    for tc_entry in tool_trace:
+        for seal_tok in tc_entry.get("formal_seals") or []:
+            if seal_tok in FORMAL_ORACLE_SEALS:
+                observed_seal_set.add(seal_tok)
+    oracle_seals_observed = [s for s in FORMAL_ORACLE_SEALS if s in observed_seal_set]
+    primary_oracle_seal = next((s for s in _PRIMARY_SEAL_PRIORITY if s in observed_seal_set), None)
+    has_deductive_oracle_seal = bool(observed_seal_set & DEDUCTIVE_ORACLE_SEALS)
+    has_formal_oracle_seal = bool(observed_seal_set)
+
     trace_record: Dict[str, Any] = {
         "schema_version": "1.0",
         "timestamp_utc": datetime.datetime.now(datetime.UTC).isoformat(),
@@ -848,6 +921,10 @@ def _run_single_task_in_session(
         "latency_seconds": latency_seconds,
         "memory_peak_bytes": mem_peak,
         "sandbox_errors": sandbox_errors,
+        "oracle_seals_observed": oracle_seals_observed,
+        "primary_oracle_seal": primary_oracle_seal,
+        "has_deductive_oracle_seal": has_deductive_oracle_seal,
+        "has_formal_oracle_seal": has_formal_oracle_seal,
         "raw_answer": raw_answer,
         "parsed_output": parsed_output,
         "confidence_claim": confidence_claim,
@@ -886,6 +963,7 @@ def run_benchmark(
 
     effective_config = copy.copy(config)
     effective_config.max_total_tokens = effective_max_total_tokens
+    resolved_mcp_tools = resolve_effective_mcp_tools(effective_config.mcp_tools)
 
     norm_arms = tuple(a.upper() for a in effective_config.arms)
     if not norm_arms:
@@ -978,7 +1056,7 @@ def run_benchmark(
         "tool_timeout": effective_config.tool_timeout,
         "mcp_timeout": effective_config.mcp_timeout,
         "base_seed": effective_config.base_seed,
-        "mcp_tools_filter": list(effective_config.mcp_tools) if effective_config.mcp_tools is not None else None,
+        "mcp_tools_filter": list(resolved_mcp_tools) if resolved_mcp_tools is not None else None,
         "governed_overlays_dir": (
             str(effective_config.governed_overlays_dir) if effective_config.governed_overlays_dir is not None else None
         ),
@@ -1029,7 +1107,7 @@ def run_benchmark(
                             governed_overlays_dir=effective_config.governed_overlays_dir,
                             tool_timeout=effective_config.tool_timeout,
                             mcp_timeout=effective_config.mcp_timeout,
-                            allowed_mcp_tools=effective_config.mcp_tools,
+                            allowed_mcp_tools=resolved_mcp_tools,
                         ) as toolbox:
                             tools = toolbox.get_tool_definitions()
                             if arm in ("A1", "A2") and toolbox.mcp_bridge is not None:
@@ -1180,8 +1258,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mcp-tools",
         nargs="+",
-        default=None,
-        help="Optional explicit MCP tool subset for ablation (default: all 5 discovered official tools).",
+        default=list(DEFAULT_E2_MCP_TOOLS),
+        help=(
+            "MCP tools exposed in A1/A2 (default: docs/07 §4.1 quartet "
+            "'cge_trace cge_do cge_solve cge_prove'; pass '--mcp-tools all' for all 5 server tools)."
+        ),
     )
     parser.add_argument(
         "--governed-overlays-dir",
