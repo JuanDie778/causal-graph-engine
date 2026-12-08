@@ -13,6 +13,7 @@ import math
 import os
 import re
 import threading
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Set, Tuple
 
 import networkx as nx
@@ -360,6 +361,20 @@ class ActorDBOracle:
             self._cache.clear()
             self._repo_engine.clear_cache()
 
+    def _default_source_base_dirs(self) -> List[Path]:
+        if isinstance(self.default_source, (str, os.PathLike)):
+            raw_ds = os.fspath(self.default_source).strip()
+            if raw_ds:
+                try:
+                    p_ds = Path(raw_ds).resolve()
+                    if p_ds.is_dir():
+                        return [p_ds]
+                    if p_ds.is_file():
+                        return [p_ds.parent]
+                except OSError:
+                    return []
+        return []
+
     def _resolve_alternate_adapter_submodel(
         self,
         source_path: Optional[str],
@@ -378,7 +393,10 @@ class ActorDBOracle:
             src_eff = os.fspath(src_eff)
         if not isinstance(src_eff, str) or not src_eff.strip():
             return None
-        ad_spec = self._repo_engine.resolve_adapter_source(src_eff.strip())
+        ad_spec = self._repo_engine.resolve_adapter_source(
+            src_eff.strip(),
+            extra_base_dirs=self._default_source_base_dirs(),
+        )
         if not ad_spec or "error_code" in ad_spec or ad_spec.get("explicit_submodel"):
             return None
         cur_sub = (current_graph.metadata or {}).get("submodel")
@@ -455,7 +473,11 @@ class ActorDBOracle:
                 }
 
             # 2a. Enrutamiento prioritario hacia Adaptadores Estáticos AST (`cge/ingest_adapters/`)
-            adapter_spec = self._repo_engine.resolve_adapter_source(src_clean)
+            extra_bases = self._default_source_base_dirs()
+            adapter_spec = self._repo_engine.resolve_adapter_source(
+                src_clean,
+                extra_base_dirs=extra_bases,
+            )
             if adapter_spec is not None:
                 if "error_code" in adapter_spec:
                     return None, False, {
@@ -473,7 +495,11 @@ class ActorDBOracle:
                     fs_sig = adapter_spec["fs_signature"]
 
                     with self._lock:
-                        adapter = self._repo_engine.get_adapter(repo_id, str(repo_dir))
+                        adapter = self._repo_engine.get_adapter(
+                            repo_id,
+                            str(repo_dir),
+                            file_hint=file_hint if explicit_submodel else None,
+                        )
                     if adapter is None:
                         return None, False, {
                             "status": "ERROR",
@@ -483,26 +509,26 @@ class ActorDBOracle:
                             "zero_hallucination_verified": True,
                         }
 
-                    avail_subs = adapter.list_submodels() if hasattr(adapter, "list_submodels") else []
-                    is_valid_submodel = True
                     if explicit_submodel:
                         if hasattr(adapter, "has_submodel"):
                             is_valid_submodel = bool(adapter.has_submodel(explicit_submodel))
-                        elif avail_subs:
-                            is_valid_submodel = explicit_submodel in avail_subs
-                    if explicit_submodel and not is_valid_submodel:
-                        return None, False, {
-                            "status": "ERROR",
-                            "error_code": "INVALID_SUBMODEL",
-                            "seal": "UNSUPPORTED",
-                            "repo_id": repo_id,
-                            "available_submodels": avail_subs,
-                            "message": (
-                                f"Submodel '{explicit_submodel}' is not available for repository '{repo_id}'. "
-                                f"Available submodels: {avail_subs}"
-                            ),
-                            "zero_hallucination_verified": True,
-                        }
+                        else:
+                            avail_subs_chk = adapter.list_submodels() if hasattr(adapter, "list_submodels") else []
+                            is_valid_submodel = (not avail_subs_chk) or (explicit_submodel in avail_subs_chk)
+                        if not is_valid_submodel:
+                            avail_subs = adapter.list_submodels() if hasattr(adapter, "list_submodels") else []
+                            return None, False, {
+                                "status": "ERROR",
+                                "error_code": "INVALID_SUBMODEL",
+                                "seal": "UNSUPPORTED",
+                                "repo_id": repo_id,
+                                "available_submodels": avail_subs,
+                                "message": (
+                                    f"Submodel '{explicit_submodel}' is not available for repository '{repo_id}'. "
+                                    f"Available submodels: {avail_subs}"
+                                ),
+                                "zero_hallucination_verified": True,
+                            }
 
                     effective_sub = (
                         explicit_submodel
@@ -677,9 +703,17 @@ class ActorDBOracle:
         if not graph.nodes:
             return None, "CausalGraph contains zero nodes."
         if target_id is not None:
-            if target_id not in graph.nodes:
-                return None, f"Target actor '{target_id}' does not exist in graph '{graph.system_id}'."
-            return target_id, None
+            if target_id in graph.nodes:
+                return target_id, None
+            meta = graph.metadata or {}
+            if meta.get("generic_package_adapter"):
+                sub_meta = str(meta.get("submodel") or "").strip()
+                sub_tail = sub_meta.rsplit(".", 1)[-1] if sub_meta else ""
+                if sub_meta and target_id in (sub_meta, sub_tail):
+                    tgt_nodes = [nid for nid, n in graph.nodes.items() if n.category == "target"]
+                    if len(tgt_nodes) == 1:
+                        return tgt_nodes[0], None
+            return None, f"Target actor '{target_id}' does not exist in graph '{graph.system_id}'."
         for nid, n in graph.nodes.items():
             if n.category == "target":
                 return nid, None

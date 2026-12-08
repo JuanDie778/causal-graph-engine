@@ -18,6 +18,13 @@ from .supplychain_adapter import SupplyChainCausalAdapter
 
 GENERIC_PACKAGE_REPO_ID = "__generic_package__"
 _LEGACY_BOUNDS_MARKER_RE = re.compile(r"^[A-Z][A-Z0-9_]*_BOUNDS\s*(?::[^=]+)?=", re.MULTILINE)
+_DOTTED_MODULE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
+_SINGLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SUBMODEL_SELECTOR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$")
+_PACKAGE_MANIFEST_FILES: Tuple[str, ...] = ("pyproject.toml", "setup.py", "setup.cfg")
+_NON_SYMBOL_FILE_EXTS = frozenset(
+    {"py", "pyc", "pyo", "json", "yaml", "yml", "toml", "cfg", "ini", "md", "csv", "txt"}
+)
 
 
 def _compute_repo_fs_signature(repo_dir: Path) -> str:
@@ -62,17 +69,33 @@ class RepositoryCausalEngine:
     }
 
     def __init__(self, workspace_root: Optional[str] = None):
+        self._cge_repo_root = Path(__file__).resolve().parent.parent.parent
         if workspace_root:
             self.workspace_root = Path(workspace_root).resolve()
         else:
-            self.workspace_root = Path(__file__).resolve().parent.parent.parent
+            self.workspace_root = self._cge_repo_root
         self._adapter_cache: Dict[str, Any] = {}
 
     def clear_cache(self) -> None:
         self._adapter_cache.clear()
 
-    def _resolve_existing_path(self, raw_path: str) -> Optional[Path]:
-        """Resuelve una ruta existente absoluta, relativa al `cwd` o relativa a `self.workspace_root`."""
+    def _build_search_base_dirs(self, extra_base_dirs: Optional[Sequence[Path]] = None) -> List[Path]:
+        bases: List[Path] = []
+        for cand_b in [*(extra_base_dirs or ()), Path.cwd(), self.workspace_root]:
+            try:
+                res_b = Path(cand_b).resolve()
+            except OSError:
+                continue
+            if res_b.exists() and res_b.is_dir() and res_b not in bases:
+                bases.append(res_b)
+        return bases
+
+    def _resolve_existing_path(
+        self,
+        raw_path: str,
+        extra_base_dirs: Optional[Sequence[Path]] = None,
+    ) -> Optional[Path]:
+        """Resuelve una ruta existente absoluta, relativa a `extra_base_dirs`/`cwd` o a `self.workspace_root`."""
         s = (raw_path or "").strip()
         if not s:
             return None
@@ -80,14 +103,73 @@ class RepositoryCausalEngine:
         if ":" in s[2:] or (len(s) >= 2 and s[1] == ":" and not (len(s) == 2 or s[2] in ("/", "\\"))):
             return None
         try:
-            if os.path.exists(s):
-                return Path(s).resolve()
-            if not os.path.isabs(s):
-                cand = self.workspace_root / s
+            if os.path.isabs(s):
+                return Path(s).resolve() if os.path.exists(s) else None
+            for base_d in self._build_search_base_dirs(extra_base_dirs):
+                cand = base_d / s
                 if cand.exists():
                     return cand.resolve()
+            if os.path.exists(s):
+                return Path(s).resolve()
         except OSError:
             return None
+        return None
+
+    def _resolve_dotted_module_path(
+        self,
+        module_str: str,
+        base_dirs: Optional[Sequence[Path]] = None,
+    ) -> Optional[Path]:
+        """Resuelve un identificador de módulo punteado (`pkg.mod` o `pkg.sub.mod`) a su archivo `.py` en disco."""
+        mod_clean = (module_str or "").strip()
+        if not mod_clean or not _DOTTED_MODULE_RE.fullmatch(mod_clean):
+            return None
+        parts = mod_clean.split(".")
+        if parts[0] in self.ADAPTER_REGISTRY:
+            return None
+        search_bases = self._build_search_base_dirs(base_dirs)
+        for base in search_bases:
+            rel_candidates = [
+                base.joinpath(*parts).with_suffix(".py"),
+                base.joinpath("src", *parts).with_suffix(".py"),
+                base.joinpath(*parts, "__init__.py"),
+                base.joinpath("src", *parts, "__init__.py"),
+                base.joinpath(parts[0], *parts).with_suffix(".py"),
+                base.joinpath(parts[0], "src", *parts).with_suffix(".py"),
+                base.joinpath(parts[0], *parts, "__init__.py"),
+                base.joinpath(parts[0], "src", *parts, "__init__.py"),
+            ]
+            for cand in rel_candidates:
+                try:
+                    if cand.is_file():
+                        return cand.resolve()
+                except OSError:
+                    continue
+        return None
+
+    def _resolve_dotted_module_with_symbol(
+        self,
+        dotted_str: str,
+        base_dirs: Optional[Sequence[Path]] = None,
+    ) -> Optional[Tuple[Path, Optional[str]]]:
+        """Resuelve `pkg.mod` -> `(mod.py, None)` o `pkg.mod.fn` / `pkg.mod.Class.method` -> `(mod.py, submodel)`."""
+        direct = self._resolve_dotted_module_path(dotted_str, base_dirs)
+        if direct is not None:
+            return direct, None
+        mod_clean = (dotted_str or "").strip()
+        if not mod_clean or not _DOTTED_MODULE_RE.fullmatch(mod_clean):
+            return None
+        parts = mod_clean.split(".")
+        if parts[-1].lower() in _NON_SYMBOL_FILE_EXTS:
+            return None
+        for suffix_len in (1, 2):
+            if len(parts) - suffix_len < 2:
+                continue
+            prefix_str = ".".join(parts[: len(parts) - suffix_len])
+            sym_str = ".".join(parts[len(parts) - suffix_len :])
+            mod_file = self._resolve_dotted_module_path(prefix_str, base_dirs)
+            if mod_file is not None and _SUBMODEL_SELECTOR_RE.fullmatch(sym_str):
+                return mod_file, sym_str
         return None
 
     def detect_repo_id_for_dir(self, dir_path: Path) -> Optional[str]:
@@ -141,7 +223,7 @@ class RepositoryCausalEngine:
             return False
         if ActorDBSidecarSpec.find_sidecar_file(dir_p) is not None:
             return True
-        if dir_p == self.workspace_root or (dir_p / "cge").is_dir() or dir_p.name == "golden_case":
+        if dir_p == self._cge_repo_root or (dir_p / "cge").is_dir() or dir_p.name == "golden_case":
             return False
         has_pkg_structure = (
             (dir_p / "pyproject.toml").is_file()
@@ -185,17 +267,36 @@ class RepositoryCausalEngine:
                 return False
         return True
 
-    def get_adapter(self, repo_id: str, repo_path: Optional[str] = None) -> Optional[Any]:
+    def get_adapter(
+        self,
+        repo_id: str,
+        repo_path: Optional[str] = None,
+        *,
+        file_hint: Optional[str] = None,
+    ) -> Optional[Any]:
         if repo_id == GENERIC_PACKAGE_REPO_ID:
             if not repo_path:
                 return None
             resolved_gen = Path(repo_path).resolve()
             fs_sig_gen = _compute_repo_fs_signature(resolved_gen)
-            cache_key_gen = f"{GENERIC_PACKAGE_REPO_ID}::{resolved_gen.as_posix()}::{fs_sig_gen}"
+            full_cache_key = f"{GENERIC_PACKAGE_REPO_ID}::{resolved_gen.as_posix()}::{fs_sig_gen}"
+            if full_cache_key in self._adapter_cache:
+                return self._adapter_cache[full_cache_key]
+
+            norm_hint: Optional[str] = None
+            if file_hint and ActorDBSidecarSpec.find_sidecar_file(resolved_gen) is None:
+                cand_hint = file_hint.replace("\\", "/").lstrip("./")
+                if cand_hint.lower().endswith(".py") and (resolved_gen / cand_hint).is_file():
+                    norm_hint = cand_hint
+
+            cache_key_gen = f"{full_cache_key}::{norm_hint}" if norm_hint else full_cache_key
             if cache_key_gen not in self._adapter_cache:
                 if len(self._adapter_cache) >= 64:
                     self._adapter_cache.clear()
-                self._adapter_cache[cache_key_gen] = GenericPackageAdapter(str(resolved_gen))
+                self._adapter_cache[cache_key_gen] = GenericPackageAdapter(
+                    str(resolved_gen),
+                    file_hint=norm_hint,
+                )
             return self._adapter_cache[cache_key_gen]
 
         adapter_cls = self.ADAPTER_REGISTRY.get(repo_id)
@@ -210,13 +311,19 @@ class RepositoryCausalEngine:
             self._adapter_cache[cache_key] = adapter_cls(str(resolved))
         return self._adapter_cache[cache_key]
 
-    def resolve_adapter_source(self, source: str) -> Optional[Dict[str, Any]]:
+    def resolve_adapter_source(
+        self,
+        source: str,
+        *,
+        extra_base_dirs: Optional[Sequence[Path]] = None,
+    ) -> Optional[Dict[str, Any]]:
         """Interpreta `source_path` si apunta a un repositorio/módulo/submodelo gestionado por `ingest_adapters`.
 
         Prioridades deterministas:
         1. `ADAPTER_REGISTRY` (5 repositorios especializados de referencia).
         2. Esquema `generic://<ruta>[:submodel]` o directorio con sidecar `actordb.yaml`/`actordb.yml`/`actordb.json`.
-        3. Paquete Python multi-módulo (`>= 2` módulos de dominio sin marcadores legacy CSV/`*_BOUNDS`).
+        3. Paquete Python multi-módulo (`>= 2` módulos de dominio sin marcadores legacy CSV/`*_BOUNDS`), incluyendo
+           selectores punteados `pkg.mod:fn` y `pkg.mod:Class.method`.
 
         Retorna `None` cuando `source` debe delegarse al pipeline legacy `cge/ingest.py`.
         """
@@ -247,22 +354,47 @@ class RepositoryCausalEngine:
         has_scheme = has_adapter_scheme or has_generic_scheme
         base_str = body
         explicit_submodel: Optional[str] = None
+        resolved_dotted_file: Optional[Path] = None
 
-        if body not in self.ADAPTER_REGISTRY and ":" in body:
+        if body.startswith(":") and _SUBMODEL_SELECTOR_RE.fullmatch(body[1:].strip()):
+            base_str = "."
+            explicit_submodel = body[1:].strip()
+        elif body not in self.ADAPTER_REGISTRY and ":" in body:
             left, right = body.rsplit(":", 1)
             left_clean = left.strip()
             right_clean = right.strip()
+            is_drive_letter = len(left_clean) == 1 and left_clean.isalpha()
             if (
-                len(left_clean) >= 2
-                and bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?", right_clean))
-                and (
-                    left_clean in self.ADAPTER_REGISTRY
-                    or self._resolve_existing_path(left_clean) is not None
-                    or has_scheme
-                )
+                left_clean
+                and not is_drive_letter
+                and bool(_SUBMODEL_SELECTOR_RE.fullmatch(right_clean))
             ):
-                base_str = left_clean
-                explicit_submodel = right_clean
+                if (
+                    left_clean in self.ADAPTER_REGISTRY
+                    or self._resolve_existing_path(left_clean, extra_base_dirs) is not None
+                    or has_scheme
+                ):
+                    base_str = left_clean
+                    explicit_submodel = right_clean
+                else:
+                    dotted_cand = self._resolve_dotted_module_path(left_clean, extra_base_dirs)
+                    if dotted_cand is not None:
+                        base_str = left_clean
+                        explicit_submodel = right_clean
+                        resolved_dotted_file = dotted_cand
+                    elif _SINGLE_IDENT_RE.fullmatch(left_clean):
+                        for base_d in self._build_search_base_dirs(extra_base_dirs):
+                            src_pkg_init = base_d / "src" / left_clean / "__init__.py"
+                            src_mod_py = base_d / "src" / f"{left_clean}.py"
+                            if src_pkg_init.is_file():
+                                base_str = str(base_d)
+                                explicit_submodel = right_clean
+                                break
+                            if src_mod_py.is_file():
+                                resolved_dotted_file = src_mod_py.resolve()
+                                base_str = left_clean
+                                explicit_submodel = right_clean
+                                break
 
         if not has_generic_scheme and base_str in self.ADAPTER_REGISTRY:
             repo_dir = self.resolve_repo_path(base_str)
@@ -280,7 +412,14 @@ class RepositoryCausalEngine:
                 "fs_signature": _compute_repo_fs_signature(repo_dir),
             }
 
-        resolved_fs = self._resolve_existing_path(base_str)
+        resolved_fs = resolved_dotted_file or self._resolve_existing_path(base_str, extra_base_dirs)
+        if resolved_fs is None and explicit_submodel is None:
+            dotted_pair = self._resolve_dotted_module_with_symbol(base_str, extra_base_dirs)
+            if dotted_pair is not None:
+                resolved_fs, inferred_sym = dotted_pair
+                if inferred_sym is not None:
+                    explicit_submodel = inferred_sym
+
         if resolved_fs is not None and resolved_fs.is_dir():
             dir_p = resolved_fs
             if not has_generic_scheme:
@@ -329,18 +468,27 @@ class RepositoryCausalEngine:
                         "fs_signature": _compute_repo_fs_signature(file_p.parent),
                     }
 
-            # Si el módulo pertenece a un paquete con sidecar `actordb.yaml` (en su carpeta o padre directo)
-            # o se especificó explícitamente `:fn_name` sobre un submódulo de paquete Python
+            # Subir hasta la raíz real del paquete deteniéndose siempre en `actordb.yaml` o manifiesto (`pyproject.toml`/`setup.*`)
             cand_pkg = file_p.parent
-            matched_pkg: Optional[Path] = None
-            for _ in range(4):
-                if cand_pkg == self.workspace_root or not cand_pkg.exists():
+            matched_pkg: Optional[Path] = file_p.parent if has_generic_scheme else None
+            for _ in range(6):
+                if cand_pkg == self._cge_repo_root or not cand_pkg.exists():
                     break
-                if has_generic_scheme or ActorDBSidecarSpec.find_sidecar_file(cand_pkg) is not None:
+                has_sidecar = ActorDBSidecarSpec.find_sidecar_file(cand_pkg) is not None
+                has_manifest = any((cand_pkg / mf).is_file() for mf in _PACKAGE_MANIFEST_FILES)
+                if has_sidecar:
                     matched_pkg = cand_pkg
                     break
-                if explicit_submodel is not None and self._is_generic_python_package_dir(cand_pkg):
+                if (has_generic_scheme or explicit_submodel is not None) and self._is_generic_python_package_dir(cand_pkg):
                     matched_pkg = cand_pkg
+                    if has_manifest:
+                        break
+                elif has_manifest:
+                    if has_generic_scheme:
+                        matched_pkg = cand_pkg
+                    break
+                if cand_pkg == self.workspace_root or cand_pkg.parent == cand_pkg:
+                    break
                 cand_pkg = cand_pkg.parent
             if matched_pkg is not None:
                 return {
@@ -397,7 +545,11 @@ class RepositoryCausalEngine:
         chosen_submodel = submodel or spec["explicit_submodel"]
         file_hint = spec["file_hint"]
 
-        adapter = self.get_adapter(repo_id, str(repo_dir))
+        adapter = self.get_adapter(
+            repo_id,
+            str(repo_dir),
+            file_hint=file_hint if chosen_submodel else None,
+        )
         if adapter is None:
             raise ValueError(f"No adapter registered for repo_id='{repo_id}'.")
 

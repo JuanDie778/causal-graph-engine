@@ -2141,8 +2141,19 @@ class _VanguardASTFunctionToSymPy(_SoundASTFunctionToSymPy):
 class _VanguardRepoASTExtractor(StaticRepoASTExtractor):
     """Extended static AST extractor resolving intra-package pure classes, `@dataclass`es, `NamedTuple`s, and integer types."""
 
-    def __init__(self, repo_path: str, exclude_tests: bool = False):
-        super().__init__(repo_path, exclude_tests=exclude_tests)
+    def __init__(
+        self,
+        repo_path: str,
+        exclude_tests: bool = False,
+        *,
+        target_files: Optional[Sequence[Path]] = None,
+    ):
+        super().__init__(
+            repo_path,
+            exclude_tests=exclude_tests,
+            target_files=target_files,
+            eager_sympy_extract=False,
+        )
         self.static_classes: Dict[str, _StaticClassMeta] = {}
         self.qualified_static_classes: Dict[str, _StaticClassMeta] = {}
 
@@ -2575,15 +2586,38 @@ class GenericPackageAdapter:
 
     IS_GENERIC_PACKAGE = True
 
-    def __init__(self, repo_path: str):
+    def __init__(self, repo_path: str, *, file_hint: Optional[str] = None):
         self.repo_path = str(Path(repo_path).resolve())
         self.repo_dir = Path(self.repo_path)
-        self.extractor = _VanguardRepoASTExtractor(self.repo_path, exclude_tests=True).extract()
 
         sidecar_file = ActorDBSidecarSpec.find_sidecar_file(self.repo_dir)
         self.sidecar: Optional[ActorDBSidecarSpec] = (
             ActorDBSidecarSpec.load(sidecar_file) if sidecar_file is not None else None
         )
+
+        self._focused_file_hint: Optional[str] = None
+        target_files: Optional[List[Path]] = None
+        if file_hint and self.sidecar is None:
+            norm_fh = file_hint.replace("\\", "/").lstrip("./")
+            try:
+                cand_fh = (self.repo_dir / norm_fh).resolve()
+            except OSError:
+                cand_fh = None
+            if (
+                cand_fh is not None
+                and cand_fh.is_file()
+                and cand_fh.suffix.lower() == ".py"
+                and cand_fh.is_relative_to(self.repo_dir)
+            ):
+                self._focused_file_hint = cand_fh.relative_to(self.repo_dir).as_posix()
+                target_files = [cand_fh]
+
+        self.extractor = _VanguardRepoASTExtractor(
+            self.repo_path,
+            exclude_tests=True,
+            target_files=target_files,
+        ).extract()
+
         self.REPO_ID = (
             self.sidecar.system_id
             if (self.sidecar and self.sidecar.system_id)
@@ -2698,8 +2732,11 @@ class GenericPackageAdapter:
 
     def _discover_oop_submodels(self) -> List[str]:
         discovered_oop: List[str] = []
+        hint_suffix = f"/{self._focused_file_hint}" if self._focused_file_hint else None
         for cls_name, cls_meta in self.extractor.static_classes.items():
             if cls_name.startswith("_"):
+                continue
+            if hint_suffix and not cls_meta._rel_file.replace("\\", "/").endswith(hint_suffix):
                 continue
             for m_name, (m_fn, _mk, _mc, _md) in cls_meta._own_methods.items():
                 if m_name.startswith("_"):
@@ -2716,14 +2753,25 @@ class GenericPackageAdapter:
 
     def _discover_and_validate_submodels(self) -> None:
         self._oop_submodel_keys = self._discover_oop_submodels()
-        non_init_public: Dict[str, ExtractedFunctionSpec] = {
+        hint_suffix = f"/{self._focused_file_hint}" if (self._focused_file_hint and self.sidecar is None) else None
+        if hint_suffix:
+            focused_public: Dict[str, ExtractedFunctionSpec] = {
+                spec.name: spec
+                for spec in self.extractor.qualified_functions.values()
+                if not spec.name.startswith("_")
+                and spec.rel_file.replace("\\", "/").endswith(hint_suffix)
+                and self._has_value_return(spec.ast_node)
+            }
+        else:
+            focused_public = {}
+        non_init_public: Dict[str, ExtractedFunctionSpec] = focused_public or {
             name: spec
             for name, spec in self.extractor.functions.items()
             if not name.startswith("_")
             and not spec.rel_file.replace("\\", "/").endswith("/__init__.py")
             and self._has_value_return(spec.ast_node)
         }
-        all_public_fns: Dict[str, ExtractedFunctionSpec] = {
+        all_public_fns: Dict[str, ExtractedFunctionSpec] = focused_public or {
             name: spec
             for name, spec in self.extractor.functions.items()
             if not name.startswith("_") and self._has_value_return(spec.ast_node)
@@ -5143,7 +5191,11 @@ class GenericPackageAdapter:
         safe_sub_id = submodel_name.replace(".", "__")
         sys_id = (
             f"{self.REPO_ID}_{safe_sub_id}"
-            if (len(self._ordered_submodels) > 1 or submodel_name not in self._ordered_submodels)
+            if (
+                self._focused_file_hint is not None
+                or len(self._ordered_submodels) > 1
+                or submodel_name not in self._ordered_submodels
+            )
             else self.REPO_ID
         )
         metadata: Dict[str, Any] = {
