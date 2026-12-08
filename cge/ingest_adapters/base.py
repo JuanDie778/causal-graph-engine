@@ -2637,22 +2637,21 @@ class StaticRepoASTExtractor:
 
         doc = ast.get_docstring(fn_node) or ""
         guard_bounds = self._extract_guard_bounds(fn_node)
+        guard_constrs = self._extract_guard_constraints(fn_node, mod_consts)
         is_non_seed_helper = (
             not self.eager_sympy_extract
             and self._seed_rel_files is not None
             and rel_file.replace("\\", "/") not in self._seed_rel_files
         )
-        guard_constrs = [] if is_non_seed_helper else self._extract_guard_constraints(fn_node, mod_consts)
 
         sym_expr: Optional[Any] = None
         discs: List[Dict[str, Any]] = []
         assert_constrs: List[Dict[str, Any]] = []
         should_compile_sym = (
-            not is_non_seed_helper
-            and not rel_file.replace("\\", "/").endswith("/__init__.py")
+            not rel_file.replace("\\", "/").endswith("/__init__.py")
             and len(fn_node.body) <= 35
             and (
-                self.eager_sympy_extract
+                (self.eager_sympy_extract and not is_non_seed_helper)
                 or any(isinstance(sub_a, ast.Assert) for sub_a in ast.walk(fn_node))
             )
         )

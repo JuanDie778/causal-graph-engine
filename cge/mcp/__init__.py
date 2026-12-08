@@ -8,10 +8,9 @@ from .prover import prove_on_graph
 from .regime_auditor import audit_regimes_on_graph
 
 SERVER_INSTRUCTIONS = (
-    "ActorDB Causal Oracle (`cge_trace`, `cge_do`, `cge_solve`, `cge_prove`, `cge_audit_regimes`). "
-    "`source_path` accepts `'pkg.mod:fn'`, `'pkg.mod:Class.method'`, `'path/mod.py:fn'`, or `'.:fn'`. "
-    "Use `mode='spine'` in `cge_trace` on large graphs; pass `modifiable_controls` (and `control_bounds`) "
-    "to `cge_solve` without `actordb.yaml`."
+    "ActorDB (`cge_trace`, `cge_do`, `cge_solve`, `cge_prove`, `cge_audit_regimes`). "
+    "`source_path`: `'pkg.mod:fn'`, `'pkg.mod:Class.method'`, `'path/mod.py:fn'`. "
+    "Pass `context` for point eval, `mode='spine'` on big graphs, `modifiable_controls` in `cge_solve`."
 )
 
 default_oracle: ActorDBOracle = ActorDBOracle()
@@ -25,6 +24,7 @@ def cge_trace(
     graph_data: Optional[Dict[str, Any]] = None,
     mode: Literal["full", "spine"] = "full",
     max_depth: Optional[int] = None,
+    context: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     return default_oracle.trace(
         target_id=target_id,
@@ -34,6 +34,7 @@ def cge_trace(
         graph_data=graph_data,
         mode=mode,
         max_depth=max_depth,
+        context=context,
     )
 
 

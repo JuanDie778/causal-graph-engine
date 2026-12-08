@@ -154,6 +154,72 @@ class TestDottedModuleResolutionAndManifestBoundary:
         assert spec["file_hint"] == "src/isolated_pkg/alpha.py"
         assert spec["repo_dir"] != multi_container.resolve()
 
+    def test_reexport_subpackage_preserves_hard_constraints_and_flat_a2_sidecar_climb(self, tmp_path: Path) -> None:
+        root = tmp_path / "mypkg_repo"
+        sub = root / "mypkg" / "subpkg"
+        sub.mkdir(parents=True)
+        (root / "pyproject.toml").write_text("[project]\nname = 'mypkg'\nversion = '0.1.0'\n", encoding="utf-8")
+        (root / "mypkg" / "__init__.py").write_text("from .subpkg import constrained_fn\n", encoding="utf-8")
+        (root / "mypkg" / "other.py").write_text("def other_fn(a: float = 1.0) -> float:\n    return a * 2.0\n", encoding="utf-8")
+        (sub / "__init__.py").write_text(
+            "from .core import constrained_fn, MyModel\n"
+            "def helper_ver(z: float = 1.0) -> float:\n"
+            "    return z\n",
+            encoding="utf-8",
+        )
+        (sub / "core.py").write_text(
+            "def constrained_fn(x: float = 10.0, y: float = 20.0) -> float:\n"
+            "    if x + y > 50.0:\n"
+            "        raise ValueError('budget exceeded')\n"
+            "    assert x >= 5.0\n"
+            "    return 2.0 * x + 3.0 * y\n\n"
+            "class MyModel:\n"
+            "    def __init__(self, x: float = 10.0, y: float = 20.0):\n"
+            "        self.x = x\n"
+            "        self.y = y\n"
+            "    def score(self) -> float:\n"
+            "        return self.x + self.y\n",
+            encoding="utf-8",
+        )
+
+        oracle = ActorDBOracle(default_source=str(root), allow_auto_discovery=False)
+        g_direct, _, err_d = oracle.resolve_graph(source_path="mypkg.subpkg.core:constrained_fn")
+        g_reexp, _, err_r = oracle.resolve_graph(source_path="mypkg.subpkg:constrained_fn")
+        assert err_d is None and err_r is None and g_direct is not None and g_reexp is not None
+        c_direct = [c.expression for c in g_direct.constraints.values()]
+        c_reexp = [c.expression for c in g_reexp.constraints.values()]
+        assert len(c_reexp) == 2
+        assert c_reexp == c_direct
+
+        g_oop, _, err_oop = oracle.resolve_graph(source_path="mypkg.subpkg:MyModel.score")
+        assert err_oop is None and g_oop is not None
+
+        # Flat-layout governed sidecar (`actordb.yaml` at repo root) must load via `mypkg:constrained_fn` and subdir
+        (root / "actordb.yaml").write_text(
+            "version: '1.0'\n"
+            "system_id: governed_mypkg\n"
+            "submodels:\n"
+            "  constrained_fn:\n"
+            "    entrypoint: constrained_fn\n"
+            "    target: constrained_fn\n"
+            "    sense: max\n"
+            "    modifiable_controls: [x, y]\n"
+            "    bounds:\n"
+            "      x: [0.0, 40.0]\n"
+            "      y: [0.0, 40.0]\n",
+            encoding="utf-8",
+        )
+        oracle.clear_cache()
+        jailed_flat = resolve_jailed_mcp_source_path(root, "mypkg:constrained_fn")
+        assert jailed_flat == f"{root.resolve()}:constrained_fn"
+        g_a2, _, err_a2 = oracle.resolve_graph(source_path=jailed_flat)
+        assert err_a2 is None and g_a2 is not None
+        assert (g_a2.metadata or {}).get("sidecar_loaded") is True
+
+        g_subdir, _, err_sub = oracle.resolve_graph(source_path=f"{root / 'mypkg'}:constrained_fn")
+        assert err_sub is None and g_subdir is not None
+        assert (g_subdir.metadata or {}).get("sidecar_loaded") is True
+
     def test_dotted_jailing_preserves_all_security_blocks_and_extension_safety(self, tmp_path: Path) -> None:
         outside_file = tmp_path / "outside.py"
         outside_file.write_text("SECRET = 1\n", encoding="utf-8")
@@ -345,11 +411,20 @@ class TestHybridL0L1L2Decomposition:
             "    while i <= 3:\n"
             "        s += x * i\n"
             "        i += 1\n"
+            "    return s\n\n"
+            "def fragile_nominal_only(x: float):\n"
+            "    s = 0.0\n"
+            "    i = 1\n"
+            "    while i <= 2:\n"
+            "        s += x * i\n"
+            "        i += 1\n"
+            "    if abs(x - 2.0) > 1e-6:\n"
+            "        return 'NOT_A_FLOAT_OUTSIDE_NOMINAL'\n"
             "    return s\n",
             encoding="utf-8",
         )
         (pkg_dir / "models.py").write_text(
-            "from helpers import bool_regime, non_scalar_pair, scalar_while_sum\n\n"
+            "from helpers import bool_regime, fragile_nominal_only, non_scalar_pair, scalar_while_sum\n\n"
             "def model_with_tuple_local(x: float = 2.0, y: float = 3.0) -> float:\n"
             "    a = 2.0 * x\n"
             "    pair = non_scalar_pair(a)\n"
@@ -361,7 +436,15 @@ class TestHybridL0L1L2Decomposition:
             "def model_with_reserved_math_local(x: float = 2.0) -> float:\n"
             "    a = 1.0 * x\n"
             "    gamma = scalar_while_sum(a)\n"
-            "    return gamma * 2.0\n",
+            "    return gamma * 2.0\n\n"
+            "def model_with_post_l2_guard(x: float = 2.0, y: float = 3.0) -> float:\n"
+            "    a = scalar_while_sum(x)\n"
+            "    if a > 50.0:\n"
+            "        raise ValueError('a exceeded 50!')\n"
+            "    return a + y\n\n"
+            "def model_with_fragile_nominal_l2(x: float = 2.0, y: float = 3.0) -> float:\n"
+            "    a = fragile_nominal_only(x)\n"
+            "    return a + y\n",
             encoding="utf-8",
         )
 
@@ -372,6 +455,8 @@ class TestHybridL0L1L2Decomposition:
             ("model_with_tuple_local", 40.0 + 3.0),
             ("model_with_bool_local", 13.0),
             ("model_with_reserved_math_local", 24.0),
+            ("model_with_post_l2_guard", 15.0),
+            ("model_with_fragile_nominal_l2", 9.0),
         ):
             g = adapter.build_causal_graph(submodel=fn_name)
             assert (g.metadata or {}).get("extraction_tier") == "L2_SAFE_AST_SIMULATION"
@@ -379,6 +464,10 @@ class TestHybridL0L1L2Decomposition:
             assert do_res["status"] == "OK"
             assert do_res["seal"] == "SAMPLED_VERIFIED"  # Zero false PROVEN
             assert do_res["intervened_target_value"] == pytest.approx(expected_nom, rel=1e-9)
+
+        # Post-L2 guard must NOT fabricate a value when violated
+        viol_res = oracle.do(source_path="models.py:model_with_post_l2_guard", interventions={"x": 20.0})
+        assert viol_res["status"] == "ERROR"
 
 
 # =============================================================================
@@ -499,12 +588,48 @@ class TestMCPSchemaAndInstructionCompaction:
             "type": "string",
             "description": "Optional target actor.",
         }
-        # Property literally named "title" or "default" inside `properties` is preserved!
+        # Property literally named "title" or "default" inside `properties` is preserved,
+        # and informative non-null defaults (`5`) survive while `"default": None` is stripped!
         assert compacted["properties"]["title"] == {"type": "string"}
-        assert compacted["properties"]["default"] == {"type": "integer"}
+        assert compacted["properties"]["default"] == {"type": "integer", "default": 5}
         # `additionalProperties` with non-null union preserved (`number` subsumes `integer`)
         inter_ap = compacted["properties"]["interventions"]["additionalProperties"]
         assert inter_ap == {"anyOf": [{"type": "number"}, {"type": "boolean"}]}
+
+        # Zero-required object schemas explicitly emit `"required": []` so LLM tool decoders never treat all fields as required
+        zero_req_compacted = compact_json_schema_optionals(
+            {
+                "type": "object",
+                "properties": {
+                    "target_id": {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None},
+                    "mode": {"type": "string", "default": "full"},
+                },
+            }
+        )
+        assert zero_req_compacted["required"] == []
+        assert zero_req_compacted["properties"]["mode"] == {"type": "string", "default": "full"}
+
+    def test_cge_trace_operating_point_context_multipath_derivatives_and_return_alias(self) -> None:
+        stock_root = (REPOS_ROOT / "stockpyl").resolve()
+        oracle = ActorDBOracle(default_source=str(stock_root), allow_auto_discovery=False)
+        tr = oracle.trace(
+            source_path="stockpyl.eoq:economic_order_quantity",
+            target_id="cost",
+            context={"fixed_cost": 50.0, "holding_cost": 2.0, "demand_rate": 1000.0},
+        )
+        assert tr["status"] == "OK"
+        assert tr["seal"] == "PROVEN"
+        assert tr["nominal_target_value"] == pytest.approx(447.2135955, rel=1e-7)
+        derivs = {p["source"]: p["total_derivative"] for p in tr["principal_paths"]}
+        assert derivs["holding_cost"] == pytest.approx(111.803399, rel=1e-6)
+        assert derivs["fixed_cost"] == pytest.approx(4.472136, rel=1e-5)
+        assert derivs["demand_rate"] == pytest.approx(0.223607, rel=1e-5)
+
+        fluids_root = (REPOS_ROOT / "fluids").resolve()
+        oracle_fl = ActorDBOracle(default_source=str(fluids_root), allow_auto_discovery=False)
+        tr_ret = oracle_fl.trace(source_path="fluids.friction:one_phase_dP", target_id="return")
+        assert tr_ret["status"] == "OK"
+        assert tr_ret["target_id"] == "dP"
 
     def test_server_contract_preserves_graph_data_while_a1_sandbox_compacts_overhead(self) -> None:
         # 1. Public `create_mcp_server()` MUST still expose `graph_data` for external library callers

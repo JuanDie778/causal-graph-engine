@@ -327,6 +327,19 @@ def resolve_jailed_mcp_source_path(workspace_root: Path, source_path: Optional[s
                 single_mod = _probe_jailed_module_parts([path_part])
                 if single_mod is not None:
                     resolved_path = single_mod
+    elif (
+        submodel is not None
+        and _SINGLE_IDENT_RE.fullmatch(path_part)
+        and path_part not in _DISALLOWED_ADAPTER_IDS
+        and resolved_path.is_dir()
+        and resolved_path == (root_resolved / path_part).resolve()
+        and (resolved_path / "__init__.py").is_file()
+        and any(
+            (root_resolved / mf).is_file()
+            for mf in ("pyproject.toml", "setup.py", "setup.cfg", "actordb.yaml", "actordb.yml", "actordb.json")
+        )
+    ):
+        resolved_path = root_resolved
 
     formatted = str(resolved_path)
     if submodel is not None:

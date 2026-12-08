@@ -434,14 +434,49 @@ class RepositoryCausalEngine:
                         "fs_signature": _compute_repo_fs_signature(dir_p),
                     }
 
-            if has_generic_scheme or self._is_generic_python_package_dir(dir_p):
+            cand_pkg = dir_p
+            matched_dir: Optional[Path] = dir_p if has_generic_scheme else None
+            dir_has_init = (dir_p / "__init__.py").is_file()
+            for _ in range(6):
+                if cand_pkg == self._cge_repo_root or not cand_pkg.exists():
+                    break
+                has_sidecar = ActorDBSidecarSpec.find_sidecar_file(cand_pkg) is not None
+                has_manifest = any((cand_pkg / mf).is_file() for mf in _PACKAGE_MANIFEST_FILES)
+                if has_sidecar:
+                    matched_dir = cand_pkg
+                    break
+                can_adopt_parent = (
+                    cand_pkg == dir_p
+                    or has_manifest
+                    or (dir_has_init and ((cand_pkg / "__init__.py").is_file() or (cand_pkg / "src").is_dir()))
+                )
+                if can_adopt_parent and (has_generic_scheme or self._is_generic_python_package_dir(cand_pkg)):
+                    matched_dir = cand_pkg
+                    if has_manifest:
+                        break
+                elif has_manifest:
+                    if has_generic_scheme:
+                        matched_dir = cand_pkg
+                    break
+                if cand_pkg == self.workspace_root or cand_pkg.parent == cand_pkg:
+                    break
+                if not dir_has_init and matched_dir is not None and cand_pkg == dir_p and not (cand_pkg.parent / "actordb.yaml").is_file() and ActorDBSidecarSpec.find_sidecar_file(cand_pkg.parent) is None:
+                    break
+                cand_pkg = cand_pkg.parent
+
+            if matched_dir is not None:
+                dir_hint = (
+                    (dir_p / "__init__.py").relative_to(matched_dir).as_posix()
+                    if (matched_dir != dir_p and dir_has_init and dir_p.is_relative_to(matched_dir))
+                    else None
+                )
                 return {
                     "repo_id": GENERIC_PACKAGE_REPO_ID,
-                    "repo_dir": dir_p,
+                    "repo_dir": matched_dir,
                     "explicit_submodel": explicit_submodel,
-                    "file_hint": None,
+                    "file_hint": dir_hint,
                     "is_generic_package": True,
-                    "fs_signature": _compute_repo_fs_signature(dir_p),
+                    "fs_signature": _compute_repo_fs_signature(matched_dir),
                 }
 
             if has_adapter_scheme:

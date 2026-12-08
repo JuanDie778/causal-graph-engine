@@ -2732,7 +2732,11 @@ class GenericPackageAdapter:
 
     def _discover_oop_submodels(self) -> List[str]:
         discovered_oop: List[str] = []
-        hint_suffix = f"/{self._focused_file_hint}" if self._focused_file_hint else None
+        is_init_hint = bool(
+            self._focused_file_hint
+            and (self._focused_file_hint == "__init__.py" or self._focused_file_hint.endswith("/__init__.py"))
+        )
+        hint_suffix = f"/{self._focused_file_hint}" if (self._focused_file_hint and not is_init_hint) else None
         for cls_name, cls_meta in self.extractor.static_classes.items():
             if cls_name.startswith("_"):
                 continue
@@ -2753,7 +2757,15 @@ class GenericPackageAdapter:
 
     def _discover_and_validate_submodels(self) -> None:
         self._oop_submodel_keys = self._discover_oop_submodels()
-        hint_suffix = f"/{self._focused_file_hint}" if (self._focused_file_hint and self.sidecar is None) else None
+        is_init_hint = bool(
+            self._focused_file_hint
+            and (self._focused_file_hint == "__init__.py" or self._focused_file_hint.endswith("/__init__.py"))
+        )
+        hint_suffix = (
+            f"/{self._focused_file_hint}"
+            if (self._focused_file_hint and not is_init_hint and self.sidecar is None)
+            else None
+        )
         if hint_suffix:
             focused_public: Dict[str, ExtractedFunctionSpec] = {
                 spec.name: spec
@@ -5938,6 +5950,12 @@ class GenericPackageAdapter:
         if not l2_nodes:
             raise ValueError("No intermediate L2 nodes extracted; deferring to pure symbolic or monolithic L2.")
 
+        for rem_s in remaining_stmts:
+            if any(isinstance(sub_g, (ast.Raise, ast.Assert)) for sub_g in ast.walk(rem_s)):
+                raise ValueError(
+                    f"Post-intermediate raise/assert guard in '{fn_spec.name}' cannot be stripped in hybrid mode."
+                )
+
         ret_val = compiler.compile_statements(remaining_stmts, dict(compiler.env)) if remaining_stmts else None
         ret_lineno = getattr(remaining_stmts[-1], "lineno", fn_spec.end_lineno) if remaining_stmts else fn_spec.end_lineno
         ret_key_lines = self._extract_return_dict_key_lines(clean_body)
@@ -6078,6 +6096,14 @@ class GenericPackageAdapter:
             raise ValueError("Hybrid decomposition requires >= 1 symbolic node and >= 1 intermediate L2 node.")
 
         all_computed_ids = set(computed_sym_exprs.keys()) | set(l2_nodes.keys())
+        for raw_stmt in fn_spec.ast_node.body:
+            if any(isinstance(sub_ra, (ast.Raise, ast.Assert)) for sub_ra in ast.walk(raw_stmt)):
+                if self._extract_free_loaded_names(raw_stmt) & all_computed_ids:
+                    raise ValueError(
+                        f"Runtime raise/assert guard in '{fn_spec.name}' depends on intermediate computed actor(s); "
+                        "falling back to monolithic L2."
+                    )
+
         chosen_target = default_target
         if sidecar_sub and sidecar_sub.target and sidecar_sub.target in all_computed_ids:
             chosen_target = sidecar_sub.target
@@ -6250,19 +6276,31 @@ class GenericPackageAdapter:
 
             try:
                 p_raw_mono = sim_fn(*[p_map[p] for p in ordered_params])
-            except (UnsupportedSimulationConstructError, NameError):
+            except (UnsupportedSimulationConstructError, NameError, TypeError):
                 raise
             except Exception:
                 continue
 
             ok_p_chk, fv_p_chk = self.project_return_value(p_raw_mono, target_projection, chosen_target)
-            if not ok_p_chk or fv_p_chk is None or not math.isfinite(fv_p_chk):
+            if not ok_p_chk:
+                raise TypeError(
+                    f"Monolithic L2 return switched to non-scalar/unprojectable type on perturbed point in '{fn_spec.name}'."
+                )
+            if fv_p_chk is None or not math.isfinite(fv_p_chk):
                 continue
 
             err_pt = _assert_hybrid_matches_mono(p_map, p_raw_mono)
             if err_pt > max_rel_err_obs:
                 max_rel_err_obs = err_pt
             valid_perturbed_count += 1
+
+        if ordered_params:
+            min_perturbed = 1 if all(dtypes_map.get(p) == "boolean" for p in ordered_params) else 2
+            if valid_perturbed_count < min_perturbed:
+                raise ValueError(
+                    f"Hybrid gate in '{fn_spec.name}' verified only {valid_perturbed_count} perturbed point(s) "
+                    f"(required >= {min_perturbed}); falling back to monolithic L2."
+                )
 
         pkg_rel = self._pkg_rel_file(fn_spec.rel_file)
         nodes_out: List[Any] = []

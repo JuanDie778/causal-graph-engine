@@ -709,7 +709,8 @@ class ActorDBOracle:
             if meta.get("generic_package_adapter"):
                 sub_meta = str(meta.get("submodel") or "").strip()
                 sub_tail = sub_meta.rsplit(".", 1)[-1] if sub_meta else ""
-                if sub_meta and target_id in (sub_meta, sub_tail):
+                accepted_aliases = {a for a in (sub_meta, sub_tail, "return") if a}
+                if target_id in accepted_aliases:
                     tgt_nodes = [nid for nid, n in graph.nodes.items() if n.category == "target"]
                     if len(tgt_nodes) == 1:
                         return tgt_nodes[0], None
@@ -1889,6 +1890,7 @@ class ActorDBOracle:
         graph_data: Optional[Dict[str, Any]] = None,
         mode: Literal["full", "spine"] = "full",
         max_depth: Optional[int] = None,
+        context: Optional[Dict[str, float]] = None,
     ) -> Dict[str, Any]:
         """Traza el linaje causal, cuellos de botella dominadores, derivadas totales, palancas y actores muertos."""
         if mode not in ("full", "spine"):
@@ -1907,8 +1909,18 @@ class ActorDBOracle:
                 "message": f"max_depth must be an integer >= 1 or None, got {max_depth!r}.",
                 "zero_hallucination_verified": True,
             })
+        if context is not None and not isinstance(context, dict):
+            return _clean_json_val({
+                "status": "ERROR",
+                "error_code": "INVALID_CONTEXT",
+                "seal": "UNSUPPORTED",
+                "message": "context must be a dictionary mapping actor IDs to finite numbers, or None.",
+                "zero_hallucination_verified": True,
+            })
 
-        hints_t = [source_id] if source_id else None
+        ctx_keys = [str(k) for k in context] if context else []
+        hint_list = ([source_id] if source_id else []) + ctx_keys
+        hints_t = hint_list if hint_list else None
         graph, cache_hit, err = self.resolve_graph(
             source_path=source_path,
             graph_data=graph_data,
@@ -1918,15 +1930,18 @@ class ActorDBOracle:
         if err is not None or graph is None:
             return _clean_json_val(err)
 
-        if (target_id is not None and target_id not in graph.nodes) or (
-            source_id is not None and source_id not in graph.nodes
+        if (
+            (target_id is not None and target_id not in graph.nodes)
+            or (source_id is not None and source_id not in graph.nodes)
+            or any(ck not in graph.nodes for ck in ctx_keys)
         ):
             alt_t = self._resolve_alternate_adapter_submodel(
                 source_path,
                 graph_data,
                 graph,
                 lambda g: (target_id is None or target_id in g.nodes)
-                and (source_id is None or source_id in g.nodes),
+                and (source_id is None or source_id in g.nodes)
+                and all(ck in g.nodes for ck in ctx_keys),
             )
             if alt_t is not None:
                 graph, cache_hit = alt_t
@@ -1951,6 +1966,42 @@ class ActorDBOracle:
                 "available_actors": sorted(graph.nodes.keys()),
                 "zero_hallucination_verified": True,
             })
+
+        clean_context: Dict[str, float] = {}
+        if context:
+            unknown_ctx = [k for k in context if k not in graph.nodes]
+            if unknown_ctx:
+                return _clean_json_val({
+                    "status": "ERROR",
+                    "error_code": "UNKNOWN_ACTOR",
+                    "seal": "UNSUPPORTED",
+                    "message": f"Unknown actor(s) in context: {unknown_ctx}",
+                    "available_actors": sorted(graph.nodes.keys()),
+                    "zero_hallucination_verified": True,
+                })
+            for ck, cv in context.items():
+                if isinstance(cv, bool):
+                    fv_c = 1.0 if cv else 0.0
+                else:
+                    try:
+                        fv_c = float(cv)
+                    except (TypeError, ValueError):
+                        return _clean_json_val({
+                            "status": "ERROR",
+                            "error_code": "NON_FINITE_VALUE",
+                            "seal": "UNSUPPORTED",
+                            "message": f"Context value for '{ck}' must be a finite number, got {cv!r}.",
+                            "zero_hallucination_verified": True,
+                        })
+                if not math.isfinite(fv_c):
+                    return _clean_json_val({
+                        "status": "ERROR",
+                        "error_code": "NON_FINITE_VALUE",
+                        "seal": "UNSUPPORTED",
+                        "message": f"Context value for '{ck}' must be finite, got {cv!r}.",
+                        "zero_hallucination_verified": True,
+                    })
+                clean_context[ck] = fv_c
 
         k_clean = max(1, min(int(top_k_paths), 25))
         try:
@@ -1981,7 +2032,12 @@ class ActorDBOracle:
             })
 
         try:
-            nominal_state = self._evaluate_forward_with_do(graph, dag, compiled_fns)
+            nominal_state = self._evaluate_forward_with_do(
+                graph,
+                dag,
+                compiled_fns,
+                context=clean_context if clean_context else None,
+            )
         except UnboundSymbolicConstantError as exc:
             return _clean_json_val({
                 "status": "ERROR",
@@ -2070,6 +2126,33 @@ class ActorDBOracle:
         control_ranking.sort(key=lambda r: abs(r["dimensionless_elasticity"]), reverse=True)
 
         # 3. Rutas causales principales (controles activos o raíces exógenas en paquetes zero-config)
+        tot_deriv_cache: Dict[str, float] = {r_c["control"]: float(r_c["total_derivative"]) for r_c in control_ranking}
+
+        def _actor_total_deriv(actor_id: str) -> float:
+            if actor_id in tot_deriv_cache:
+                return tot_deriv_cache[actor_id]
+            if actor_id in proven_dead_ids:
+                tot_deriv_cache[actor_id] = 0.0
+                return 0.0
+            _sd_a, nd_a, iz_a = self._symbolic_and_numeric_derivative(
+                dag,
+                syms,
+                mechanisms,
+                nominal_state,
+                actor_id,
+                resolved_target,
+                graph=graph,
+                compiled_fns=compiled_fns,
+            )
+            if iz_a:
+                val_td = 0.0
+            elif nd_a is not None and math.isfinite(nd_a):
+                val_td = round(float(nd_a), 6)
+            else:
+                val_td = round(float(adjoints_fallback.get(actor_id, 0.0)), 6)
+            tot_deriv_cache[actor_id] = val_td
+            return val_td
+
         principal_paths_all: List[Dict[str, Any]] = []
         seen_route_sources: Set[str] = set()
         if (
@@ -2087,6 +2170,7 @@ class ActorDBOracle:
                     "path": list(p0["path"]),
                     "length": int(p0["length"]),
                     "cumulative_sensitivity": round(float(p0.get("cumulative_sensitivity", 0.0)), 6),
+                    "total_derivative": _actor_total_deriv(source_id),
                 })
                 seen_route_sources.add(source_id)
 
@@ -2103,6 +2187,7 @@ class ActorDBOracle:
                     "path": list(p0["path"]),
                     "length": int(p0["length"]),
                     "cumulative_sensitivity": round(float(p0.get("cumulative_sensitivity", 0.0)), 6),
+                    "total_derivative": _actor_total_deriv(cid_r),
                 })
                 seen_route_sources.add(cid_r)
         else:
@@ -2113,7 +2198,7 @@ class ActorDBOracle:
             scored_roots: List[Tuple[float, str]] = []
             for r_id in root_ancestors:
                 s_r = graph.nodes[r_id].characteristic_scale or max(1.0, abs(nominal_state.get(r_id, 1.0)))
-                el_r = abs(float(adjoints_fallback.get(r_id, 0.0)) * (float(s_r) / max(float(s_target), 1e-6)))
+                el_r = abs(_actor_total_deriv(r_id) * (float(s_r) / max(float(s_target), 1e-6)))
                 scored_roots.append((el_r, r_id))
             scored_roots.sort(key=lambda t: (-t[0], t[1]))
             for _, r_id in scored_roots[:k_clean]:
@@ -2128,6 +2213,7 @@ class ActorDBOracle:
                         "path": list(p0["path"]),
                         "length": int(p0["length"]),
                         "cumulative_sensitivity": round(float(p0.get("cumulative_sensitivity", 0.0)), 6),
+                        "total_derivative": _actor_total_deriv(r_id),
                     })
                     seen_route_sources.add(r_id)
 
@@ -2314,6 +2400,7 @@ class ActorDBOracle:
                             p_copy["cumulative_sensitivity"] = round(
                                 float(router.compute_path_sensitivity(p_slice)), 6
                             )
+                            p_copy["total_derivative"] = _actor_total_deriv(p_slice[0])
                             p_copy["truncated_at_max_depth"] = True
                             paths_sel.append(p_copy)
                 ctrl_sel = []
@@ -2418,6 +2505,7 @@ class ActorDBOracle:
                             "path": p_nodes,
                             "length": len(p_nodes),
                             "cumulative_sensitivity": cum_sens,
+                            "total_derivative": _actor_total_deriv(p_nodes[0]) if truncated_md else p_item["total_derivative"],
                         }
                         if truncated_md:
                             p_copy["truncated_at_max_depth"] = True

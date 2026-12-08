@@ -449,7 +449,9 @@ def compact_json_schema_optionals(schema: Optional[Dict[str, Any]]) -> Dict[str,
 
         cleaned: Dict[str, Any] = {}
         for k, v in working.items():
-            if k in ("title", "$schema", "$id", "$defs", "definitions", "default"):
+            if k in ("title", "$schema", "$id", "$defs", "definitions"):
+                continue
+            if k == "default" and v is None:
                 continue
             if k == "properties" and isinstance(v, dict):
                 cleaned[k] = {str(pk): _compact(pv) for pk, pv in v.items()}
@@ -462,6 +464,13 @@ def compact_json_schema_optionals(schema: Optional[Dict[str, Any]]) -> Dict[str,
         return {"type": "object", "properties": {}}
     if "type" not in out:
         out["type"] = "object"
+    if (
+        out.get("type") == "object"
+        and isinstance(out.get("properties"), dict)
+        and bool(out["properties"])
+        and "required" not in out
+    ):
+        out["required"] = []
     return out
 
 

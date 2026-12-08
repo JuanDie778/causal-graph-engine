@@ -117,7 +117,7 @@ def create_mcp_server(
 
     @server.tool(
         name="cge_trace",
-        description="Trace causal lineage, exact total derivatives, lever ranking, bottlenecks, and dead nodes.",
+        description="Trace lineage, total derivatives (`context`), bottlenecks, dead nodes.",
     )
     async def cge_trace(
         target_id: Optional[str] = None,
@@ -127,6 +127,7 @@ def create_mcp_server(
         graph_data: Optional[Dict[str, Any]] = None,
         mode: Literal["full", "spine"] = "full",
         max_depth: Optional[int] = None,
+        context: Optional[Dict[str, float]] = None,
     ) -> Dict[str, Any]:
         return await _run_oracle_tool(
             lambda: oracle.trace(
@@ -137,14 +138,13 @@ def create_mcp_server(
                 graph_data=graph_data,
                 mode=mode,
                 max_depth=max_depth,
+                context=context,
             )
         )
 
     @server.tool(
         name="cge_do",
-        description=(
-            "Execute Pearl counterfactual do(Actor=value) severing incoming edges to inputs or intermediate locals."
-        ),
+        description="Execute Pearl do(Actor=value) severing incoming edges to actors.",
     )
     async def cge_do(
         interventions: Dict[str, float | int | bool],
@@ -165,7 +165,7 @@ def create_mcp_server(
 
     @server.tool(
         name="cge_solve",
-        description="Compute certified optimal controls or Minimal IIS under hard constraints (LP/MILP/QP/NLP/MINLP).",
+        description="Compute certified optimal controls or Minimal IIS.",
     )
     async def cge_solve(
         target_id: Optional[str] = None,
@@ -196,9 +196,7 @@ def create_mcp_server(
 
     @server.tool(
         name="cge_prove",
-        description=(
-            "Verify quantitative or logical invariants over domain_bounds (PROVEN, SAMPLED_VERIFIED, FALSIFIED, IIS)."
-        ),
+        description="Verify invariants on domain_bounds (PROVEN/SAMPLED_VERIFIED/FALSIFIED).",
     )
     async def cge_prove(
         invariant_expr: Optional[str] = None,
@@ -223,9 +221,7 @@ def create_mcp_server(
 
     @server.tool(
         name="cge_audit_regimes",
-        description=(
-            "Audit piecewise functions for jump cliffs (CERTIFIED_CLIFF), >100% marginal traps, and dead branches."
-        ),
+        description="Audit piecewise cliffs, >100% marginal traps, and dead branches.",
     )
     async def cge_audit_regimes(
         target_id: Optional[str] = None,
