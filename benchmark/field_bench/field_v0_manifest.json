@@ -1,0 +1,126 @@
+{
+  "manifest_version": "1.0.0",
+  "milestone_tag": "field_v0",
+  "release_candidate_tag": "v1.0.0-rc1",
+  "engine_freeze_commit_sha": "bd4fe5b1441368a434d165dc5ae04c1853994780",
+  "cge_git_tree_sha": "45e6e9af6692296e1add1b6d5e0699c0b2af27e3",
+  "description": "Cryptographic freezing manifest for the ActorDB External Fire-Test milestone (docs/07 & docs/08). Seals the untouched engine at FR=bd4fe5b, the 4 external MIT OSS packages (184 frozen files), the 50/50 public/sealed Q1-Q8 task split (32 tasks, 0 LLM-as-a-Judge), E1 Zero-Config coverage (723/1026 = 70.47%, 0 divergences), official F4 live A/B evaluation (192 records on gemini-3.1-pro-preview), E3 historical Git replay (7/7 bugs + 1/1 negative control, 11/11 live OSS findings), and cge_audit_regimes silent-AI benchmark (10/10 recall, 0.0% FPR).",
+  "frozen_summary": {
+    "e1_zero_config": {
+      "engine_commit_sha": "bd4fe5b1441368a434d165dc5ae04c1853994780",
+      "total_quantitative_entrypoints": 1026,
+      "total_certified": 723,
+      "cov_micro": 0.704678,
+      "cov_macro": 0.661595,
+      "numerical_divergence_count": 0,
+      "oop_public_methods": 432,
+      "oop_certified": 73,
+      "combined_entrypoints": 1458,
+      "combined_certified": 796
+    },
+    "e2_live_agent_ab": {
+      "run_id": "e2_gemini_all_20261208T204301Z",
+      "provider": "gemini",
+      "model": "gemini-3.1-pro-preview",
+      "git_head_sha": "bd4fe5b1441368a434d165dc5ae04c1853994780",
+      "total_trace_records": 192,
+      "total_tokens_consumed": 7782135,
+      "hypotheses": {
+        "H1": {
+          "status": "FAIL",
+          "acc_core_a0": 0.854167,
+          "acc_core_a1": 0.854167,
+          "delta_pp": 0.0
+        },
+        "H2": {
+          "status": "PASS",
+          "fc_a0": 0.0,
+          "fc_a1": 0.0
+        },
+        "H3": {
+          "status": "FAIL",
+          "tokens_per_correct_a0": 38726.49,
+          "tokens_per_correct_a1": 55034.17
+        },
+        "H4": {
+          "status": "PASS",
+          "cov_micro": 0.704678,
+          "cov_macro": 0.661595,
+          "numerical_divergence_count": 0
+        }
+      },
+      "global_accuracy_a0": 0.864583,
+      "global_accuracy_a1": 0.864583,
+      "a1_deductive_backed_rate": 0.197917,
+      "a1_formal_backed_rate": 0.510417
+    },
+    "e3_and_silent_ai": {
+      "historical_git_replays_blocked": "7/7",
+      "historical_negative_controls_passed": "1/1",
+      "live_oss_findings_verified": "11/11",
+      "silent_ai_recall": 1.0,
+      "silent_ai_false_positive_rate": 0.0
+    }
+  },
+  "total_cge_engine_files": 19,
+  "cge_engine_lf_checksums": {
+    "cge/diff/__init__.py": "e161a2d1b29daa669fc3fce28083993df4c0b416dd43ef07ea0217f28d4944a7",
+    "cge/diff/__main__.py": "463ada4c7d07d492c1e9ff5767dfa5c2f3074745cad315e69f5a40280e94d10f",
+    "cge/diff/engine.py": "9c0f67731debabe7eaf0f25bd0ed0bb5a83898c424cdcb7c1ae9f0b7e57cc77e",
+    "cge/diff/git_integration.py": "f070d0dc433182a5a8cfc8c2965d5890e650b4bd3edf727b0c83a7259997d75e",
+    "cge/ingest_adapters/__init__.py": "55ca9ab3770c9ba2fcd0c2d4415f4e64cd2581b46cf5e00db70759489de29d02",
+    "cge/ingest_adapters/base.py": "8afd6124deebd17299884b3242c81eeab06fdad936ce1a63f707ed7d7ebf11d1",
+    "cge/ingest_adapters/dispatch_adapter.py": "9c4a81f59d8d4529e041f1a06c0be64c9cbbffa51a698fa2f948d113157cc244",
+    "cge/ingest_adapters/engine.py": "dba8f2a804a14cc732ad374cd8c6bd360c85fc61e0c0c9217772418cfc41a679",
+    "cge/ingest_adapters/epidemiology_adapter.py": "5ddbce5af531234a4122c6f03228785e51f009aa3cc4b7d251671040fe4ba058",
+    "cge/ingest_adapters/generic_adapter.py": "609ef2f343f25c09f4e2c95f5324d4af0e9bf76d9b59297bdf972e88e41535fe",
+    "cge/ingest_adapters/loan_tax_adapter.py": "1713a6f418a650de30000c109436a395c0dabe42548f0926a2acde4e55e8ff67",
+    "cge/ingest_adapters/quantecon_adapter.py": "027758172812912168454f3c84cf87f679205dac0bdeb9daffbc532368e38303",
+    "cge/ingest_adapters/supplychain_adapter.py": "2db2a79a5ee64a6f3c7826c516a41e5bad99a7da55c1469ceb52d895735c5abc",
+    "cge/mcp/__init__.py": "e45c64ade57a164b8b5fca04e3c8f96872a11850ac86815f6110e456413fbbc0",
+    "cge/mcp/__main__.py": "9fc0518d823e6ecb34e18b15d26f3ec25d3a12ba5b093a47c54de9f8360f8c0e",
+    "cge/mcp/oracle.py": "c11489f09ba3b392362bce84fd4db15c811bc10a165c7801752409dca907bab7",
+    "cge/mcp/prover.py": "e604b6678244d7c895b484235c752ba892b631b7a77cd2c24f7666b3b293d357",
+    "cge/mcp/regime_auditor.py": "a802fc7c94e480ae2eb6e8cdfbd2f4f63a0546a4592b791ce7e04c93936b9598",
+    "cge/mcp/server.py": "a137a9ce0cf2e83a1fc1d82a510b0db837840399ca87c9fb703f306905dff36f"
+  },
+  "total_field_bench_files": 36,
+  "field_bench_raw_checksums": {
+    "benchmark/field_bench/__init__.py": "c9f2720ee4822a8e8f134eca20ff54fb407242b439315f2c8ef6c5ea5041dfd2",
+    "benchmark/field_bench/agent_runner.py": "938ec2e63c1baa927c8e8c9857e32a6052416f260e4420771f754d0bbe43c633",
+    "benchmark/field_bench/corpus_registry.py": "ef3c8c4bb258daf12796cb0ffa7885e47c909393057e385f283207803243c463",
+    "benchmark/field_bench/coverage_probe.py": "f48920aa40645c9f6f872b887a20980a95fe597d5c862c4fd6277c570eec9e4f",
+    "benchmark/field_bench/e2_report.py": "20ad0ddbfa00c32f286075378d64fbd79ebc2a4192f87ddc0e68fba86bb94565",
+    "benchmark/field_bench/e3_replay/__init__.py": "57ca14430742a5ae6269a5660262634380c708a94ffd652ca8113eb54a486943",
+    "benchmark/field_bench/e3_replay/fixtures/REPLAY_PROVENANCE.json": "1a7881da758f3bbb59d8a99d7a53e6a8adc596997863173f2b3c5ee7e4d44eb2",
+    "benchmark/field_bench/e3_replay/run_e3_replay.py": "52957ad3d53ead4f63a336197be9eb398602c106a87d0400297251799b2c8361",
+    "benchmark/field_bench/field_grader.py": "62d547b0b35d1bce629dea976a0998c708c357bf4ae5ae6773c6d33a910e0ef9",
+    "benchmark/field_bench/freeze_corpus.py": "8095f7bf5a1761bd0f15e4897daed4687178892a05d26ec2c2231b8bc1bad3e0",
+    "benchmark/field_bench/ground_truth.py": "adc3fd3c4cf04c7e7dc8f5f120c75a17976b3705614f71ae6700a13f025150ba",
+    "benchmark/field_bench/llm_clients.py": "69d2613f9c911660112feceac5b244a55a366e58215fba483e942edceabd3e9c",
+    "benchmark/field_bench/regime_and_ai_audit/__init__.py": "ef1b7716f04fa57b2039a7010486270df0d11ba904ff7463866fbca238bbf767",
+    "benchmark/field_bench/regime_and_ai_audit/results/regime_audit_benchmark_v1.json": "f85759a8ff6aea9deb4139548521f3e9cddd951aed38cf7a823a1ef7c066ea2c",
+    "benchmark/field_bench/regime_and_ai_audit/results/regime_audit_benchmark_v1.md": "81fc232097941725228cf5a39a80d93f0c04cc8af5f31ccea726445a4cc7a2a3",
+    "benchmark/field_bench/regime_and_ai_audit/run_regime_benchmark.py": "96b86791d198d3ce2240c229650c0777bca584ec4f941cc7960f162c8a89e86f",
+    "benchmark/field_bench/regime_and_ai_audit/silent_ai_suite.py": "e875504524a17ad4a601094fc743b616ab77135cf5cfd8f27abd19465932f9f9",
+    "benchmark/field_bench/repos/amortization/PROVENANCE.json": "3b8e722c00ef390d0aa783d48a733dfeb153e39fd7b4c3221abd29ce63e6f657",
+    "benchmark/field_bench/repos/episia/PROVENANCE.json": "5f2c073284ec00f090131ca651779a1bee7f939f07365cc4929f629b0f39e4e5",
+    "benchmark/field_bench/repos/fluids/PROVENANCE.json": "6427096b4681fc495ddcc07cc85bd7a38cdac1651542aa17f12384b48501576a",
+    "benchmark/field_bench/repos/stockpyl/PROVENANCE.json": "c2b5e10bb39cb0a7a80a6f41157a6d56c46e21d943a20a680d75951ff6f0a1f8",
+    "benchmark/field_bench/results/e1_coverage_fr.json": "743eb134efa8cf7dda9f8eb48100ccf64da85a8e98406376119764c5a2363f72",
+    "benchmark/field_bench/results/e1_coverage_fr.md": "db9e391f78f3c5aa2e91a274dce642ffb37c70ddd37acb072808e7cc6e344856",
+    "benchmark/field_bench/results/e1_coverage_v0.json": "ba35b539efd05eec86dacfd14a40dad38386d0e6bed729fde335c2f5b0cade1f",
+    "benchmark/field_bench/results/e1_coverage_v0.md": "593f7768433b9dbf7c9af1430607e48cde9036c0905e993c0de6836cbbb4e9f5",
+    "benchmark/field_bench/results/e1_coverage_v1.json": "bb6ec071d86f3ca007495cd48956bb07268fe052daa7475f97f92ab5b446e074",
+    "benchmark/field_bench/results/e1_coverage_v1.md": "c523ba0750b4718184d6a506637ae2b9177496fc4f2fd0f3f0ba724128044fe1",
+    "benchmark/field_bench/results/e1_coverage_v2.json": "d483b93962674b16c6d7433262ab9c99698bdd6513946ea5301d911936107af1",
+    "benchmark/field_bench/results/e1_coverage_v2.md": "e50ab307f549a64745138a09684e97b1fb9edd7f9a58ab618d1c9deb1b4eac39",
+    "benchmark/field_bench/results/f4_e2_official/run_manifest.json": "74e717dd2edcde6350119878ba0509b778ff36084035507c4dd277ede46fb2aa",
+    "benchmark/field_bench/results/f4_e2_official/summary.json": "6a6f757225f23954def684b05652322765f1269c5b849d929bc96493282c0a0b",
+    "benchmark/field_bench/results/f4_e2_official/summary.md": "1f10665be6f270f2ebcaa715bb9f5265c9d1392523a1b6b5be07eda71c398c16",
+    "benchmark/field_bench/results/f4_e2_official/traces.jsonl": "f704f89eacfd578014358f762ce1cade36e6768ad0dead90a01621dac08a3a0d",
+    "benchmark/field_bench/sandbox.py": "a6d41013f72ceeac355fddecfe0a87e4b3e48c2112cf680e4283523e25680ff7",
+    "benchmark/field_bench/tasks_public.jsonl": "d3b450761dd5c73ce3f6ab6c7db77f263534786e2ad063df147315a65291a361",
+    "benchmark/field_bench/tasks_sealed.jsonl": "db5498599b5aeaccd016a16cad2871d6893a840578410f08a185480624956eff"
+  }
+}

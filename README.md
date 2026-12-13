@@ -1,55 +1,54 @@
-# ActorDB — Causal Graph & Logic Engine (CGE)
+# ActorDB — Causal Graph & Logic Engine (CGE) `v1.0.0-rc1`
 
-> **Una Base de Datos de los Actores, Mecanismos e Invariantes Lógico-Causales de un Repositorio Python.**
+> **Auditoría causal, oráculo de decisión (MCP) y candado matemático en Pull Requests para código Python cuantitativo y de reglas de negocio — sin reescribir la lógica de producción.**
 
 ---
 
 ## 🧭 Visión y Propósito
 
-Mientras las bases de datos relacionales almacenan registros históricos (filas) y las bases vectoriales indexan fragmentos de texto por similitud semántica, **ActorDB & CGE** compila el núcleo de decisión y reglas de un proyecto de software en un **modelo estructural causal verificable** $\mathcal{M}_{\text{ActorDB}} = \langle U, X, V_{\text{num}}, V_{\text{logic}}, \mathcal{F}, \mathcal{C}, \mathcal{G} \rangle$ (variables exógenas $U$, palancas de control $X$, estados $V$, mecanismos $\mathcal{F}$, invariantes duras $\mathcal{C}$ y metas $\mathcal{G}$).
+Mientras las bases de datos relacionales almacenan registros históricos (filas) y las bases vectoriales indexan fragmentos de texto por similitud semántica, **ActorDB & CGE** compila el núcleo de decisión y reglas de un repositorio Python en un **modelo estructural causal verificable** $\mathcal{M}_{\text{ActorDB}} = \langle U, X, V_{\text{num}}, V_{\text{logic}}, \mathcal{F}, \mathcal{C}, \mathcal{G} \rangle$ (variables exógenas $U$, palancas de control $X$, estados $V$, mecanismos $\mathcal{F}$, invariantes duras $\mathcal{C}$ y metas $\mathcal{G}$).
 
-El objetivo es dotar tanto a ingenieros como a agentes de IA de un **oráculo causal sin alucinaciones**: capaz de trazar derivadas totales exactas y código muerto, simular intervenciones contrafactuales $\text{do}(I)$, resolver recetas óptimas certificadas o subsistemas infactibles mínimos (`Minimal IIS`), y auditar regresiones semánticas en cada Pull Request. Consulta [`MANIFIESTO.md`](MANIFIESTO.md) para la tesis completa y [`docs/HOJA_DE_RUTA_CONCEPTUAL.md`](docs/HOJA_DE_RUTA_CONCEPTUAL.md) para el estado de las decisiones fundacionales.
+El objetivo es dotar tanto a ingenieros como a agentes de IA de tres compuertas deterministas donde `pytest` y el muestreo aleatorio son estructuralmente ciegos:
+1. **Candado en Pull Requests (`cge-diff`):** bloquea regresiones matemáticas, singularidades IEEE-754, debilitamiento de guardas e introducción de parámetros muertos antes del merge.
+2. **Oráculo MCP (`actordb-mcp`):** 5 primitivas formales (`cge_trace`, `cge_do`, `cge_solve`, `cge_prove`, `cge_audit_regimes`) con distinción inquebrantable entre sellos deductivos **`PROVEN` / `CERTIFIED_OPTIMAL` / `INFEASIBLE_CERTIFIED`** y verificación empírica **`SAMPLED_VERIFIED`**.
+3. **Auditoría cross-módulo de código humano o generado por IA (`cge_audit_regimes`):** detecta discontinuidades de salto (*benefit/pricing cliffs*), picos puntuales de medida cero (`<` vs `<=`), trampas marginales (`EMTR > 100%`) y ramas muertas sombreadas entre módulos, sintetizando reparaciones prescriptivas óptimas.
 
----
-
-## ✅ Capacidades Construidas y Verificadas
-
-1. **Oráculo MCP (`cge/mcp/`):** Servidor [Model Context Protocol](https://modelcontextprotocol.io/) (`stdio`, `sse`, `streamable-http`) con caché en memoria $O(1)$ invalidada por firma SHA-256 del árbol de archivos y 4 primitivas formales:
-   - `cge_trace`: linaje dirigido, derivadas totales exactas / sensibilidades por ruta y detección de actores muertos (`T1-A` sin camino al objetivo y `T1-B` cancelación algebraica exacta).
-   - `cge_do`: intervención contrafactual de Pearl $\text{do}(I)$ mediante cirugía de grafo.
-   - `cge_solve`: optimización certificada (`LP`, `MILP`, `QP`, `NLP`, `MINLP`) con estado `CERTIFIED_OPTIMAL` / `INFEASIBLE_CERTIFIED` (`Minimal IIS`) y resistencia explícita al bypass de restricciones (`REJECTED_CONSTRAINT_BYPASS`).
-   - `cge_prove`: verificación simbólica/intervalar (`PROVEN`), empírica acotada (`SAMPLED_VERIFIED`) o refutación con contraejemplo exacto (`FALSIFIED`).
-2. **Ingesta Universal en 2 Capas y Compuerta Epistémica P5 (`cge/ingest_adapters/`):**
-   - **Capa 1 — Zero-Config (`GenericPackageAdapter`):** extrae grafos causales cross-módulo directamente del AST Python (constantes, `@dataclass`, helpers, guardas `assert` / `raise ValueError`, compilación simbólica `L0/L1` y simulación AST segura `L2` con presupuesto de pasos y cero `exec`/`eval`). Por el principio **P5**, toda hoja sin contrato nace como `exogenous` (`AMBIGUOUS_LEAF_ROLES_P5` si se pide optimizar sin declarar `modifiable_controls`).
-   - **Capa 2 — Contrato Declarativo (`actordb.yaml`):** sidecar minimalista versionado en Git que declara `controls`, `exogenous`, `bounds` y `constraints`, validado determinísticamente contra el AST (`CONTRACT_AST_MISMATCH`). Ver [`docs/06_INGESTA_UNIVERSAL_P5_Y_ACTORDB_YAML.md`](docs/06_INGESTA_UNIVERSAL_P5_Y_ACTORDB_YAML.md).
-3. **Causal Diff para CI/CD (`cge/diff/` + `.github/workflows/causal-diff.yml`):** compara revisiones Git (`--base-ref` vs `--head-ref` / `WORKTREE`) sin mutar el árbol de trabajo, bloqueando Pull Requests que introduzcan regresiones de invariantes, debilitamiento de restricciones duras o nuevos actores muertos. Ver [`docs/04_INTEGRACION_CICD_CAUSAL_DIFF.md`](docs/04_INTEGRACION_CICD_CAUSAL_DIFF.md).
-4. **Certificación de Fidelidad y Benchmarks Sellados (`cge/fidelity.py`, `benchmark/`):** verificación empírica Sobol ($\text{error relativo} \le 10^{-6}$), suite `OR-Bench` (20 problemas clásicos) y estudio `baseline_v0` congelado bajo manifiesto SHA-256 de 41 artefactos (`benchmark/baseline_bench/baseline_v0_manifest.json`).
+Consulta [`MANIFIESTO.md`](MANIFIESTO.md), [`docs/HOJA_DE_RUTA_CONCEPTUAL.md`](docs/HOJA_DE_RUTA_CONCEPTUAL.md) y el informe empírico íntegro sin maquillaje en [`docs/08_INFORME_PRUEBA_DE_FUEGO_EXTERNA.md`](docs/08_INFORME_PRUEBA_DE_FUEGO_EXTERNA.md).
 
 ---
 
-## 📦 Instalación
+## 🚀 Onboarding Fricción Cero (`< 3 minutos`, `0` Claves API)
 
-Requiere **Python $\ge$ 3.11** (verificado en Python 3.12 en CI Ubuntu/Windows y Python 3.14 en Windows).
+Requiere **Python $\ge$ 3.11** (verificado en CI sobre Python 3.12 en Ubuntu/Windows y Python 3.14 en Windows).
 
-```powershell
-# Instalación base del motor, servidor MCP y CLI Causal Diff
+### Paso 1 — Instalación limpia (`~45 s`)
+
+```bash
 python -m pip install -e .
-
-# Instalación completa para desarrollo, explorador UI, tests y linter
-python -m pip install -e ".[dev]"
+# Opcional para tests, linter y explorador visual FastAPI:
+# python -m pip install -e ".[dev]"
 ```
 
-> **Nota sobre `mcp<2.0`:** `pyproject.toml` fija `mcp>=1.28,<2.0` porque `cge/mcp/server.py` utiliza `mcp.server.fastmcp.FastMCP`, API perteneciente a la serie `1.x` del SDK oficial de Python.
+*(Nota: `pyproject.toml` fija `mcp>=1.28,<2.0` por compatibilidad con `mcp.server.fastmcp.FastMCP`; la instalación expone los comandos `actordb-mcp` y `cge-diff`.)*
 
-Tras instalar el paquete quedan disponibles en el entorno los ejecutables `actordb-mcp` y `cge-diff` (además de `python -m cge.mcp` y `python -m cge.diff`).
+### Paso 2 — Demo local instantánea: Zero-Config + Auditoría de Cliffs + Reparación `QP` (`< 5 s`, sin API keys)
 
----
+```bash
+# 2a. Receta óptima certificada sobre un paquete gobernado por actordb.yaml (< 1 s)
+python -B -c "from cge.mcp import cge_solve; r = cge_solve(source_path='examples/saas_governed'); print(r['certificate_status'], r['controls'])"
 
-## 🚀 Quickstart (< 5 minutos)
+# 2b. Auditoría formal cross-módulo de cliffs fiscales y síntesis de reforma óptima (< 4 s)
+python -B -c "from cge.mcp import cge_audit_regimes; r = cge_audit_regimes(source_path='examples/tax_benefit_cliffs', income_variable='earned_income', synthesize_repair=True, repair_controls=['post_cliff_base', 'voucher_phaseout_rate']); print('cliffs=', len(r['certified_cliffs']), 'repair=', r['prescriptive_repair']['certificate_status'], r['prescriptive_repair']['repaired_controls'])"
+```
 
-### 1. Conectar el Oráculo MCP en tu IDE o Agente (Antigravity / Claude Code / Cursor)
+### Paso 3 — Candado diferencial local (`cge-diff`, `< 3 s`) y conexión MCP (`~30 s`)
 
-Tras ejecutar `pip install -e .` en tu entorno Python, añade el servidor en tu `mcp_config.json`:
+```bash
+# Comparar el árbol de trabajo actual contra HEAD~1 y fallar (exit 1) si hay regresiones causales
+cge-diff --git-repo . --base-ref HEAD~1 --head-ref WORKTREE --subpath examples/saas_governed --format markdown --check
+```
+
+Para conectar el servidor MCP en **Antigravity / Claude Code / Cursor**, añade en tu `mcp_config.json`:
 
 ```json
 {
@@ -62,102 +61,87 @@ Tras ejecutar `pip install -e .` en tu entorno Python, añade el servidor en tu 
 }
 ```
 
-*(Alternativa sin instalar scripts en `PATH`: `"command": "python"`, `"args": ["-m", "cge.mcp", "--transport", "stdio"]` con `"env": {"PYTHONPATH": "/ruta/al/repo"}`.)*
+---
 
-### 2. Probar Ingesta Gobernada vs. Zero-Config
+## 🔒 GitHub Action `cge-diff` en 10 Líneas de YAML
 
-El repositorio incluye dos paquetes SaaS multi-módulo listos para consultar desde MCP o Python:
+Copia este archivo en `.github/workflows/cge-diff.yml` de cualquier repositorio Python cuantitativo (con o sin `actordb.yaml`) para auditar cada Pull Request y publicar el diagnóstico en el *Job Summary*:
 
-- **[`examples/saas_governed`](examples/saas_governed)** *(Capa 2 — con `actordb.yaml`)*: roles `controls` / `exogenous` e invariantes declarados; `cge_solve(source_path="examples/saas_governed")` devuelve directamente la política óptima certificada (`PROVEN`).
-- **[`examples/saas_unit_economics`](examples/saas_unit_economics)** *(Capa 1 — Zero-Config puro)*: sin archivos de configuración; `cge_trace` detecta de inmediato variables muertas y cancelaciones algebraicas (`partner_rebate_rate`), mientras que `cge_solve` aplica la compuerta P5 hasta indicar `modifiable_controls=["seat_price", "annual_discount"]`.
-
-```powershell
-python -c "from cge.mcp import ActorDBOracle; o = ActorDBOracle(allow_auto_discovery=False); print(o.solve(source_path='examples/saas_governed')['controls'])"
+```yaml
+name: Causal Diff
+on: [pull_request]
+jobs:
+  cge-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: JuanDie778/causal-graph-engine/.github/actions/cge-diff@v1.0.0-rc1
+        with: { subpath: "." }
 ```
 
-### 3. Ejecutar una Auditoría Causal Diferencial (`cge-diff`)
+*(La Composite Action en [`.github/actions/cge-diff/action.yml`](.github/actions/cge-diff/action.yml) resuelve automáticamente `origin/${GITHUB_BASE_REF}`, instala `actordb-cge`, publica el reporte Markdown en `$GITHUB_STEP_SUMMARY` y bloquea el merge con `exit code 1` ante regresiones críticas. Para políticas avanzadas con comentarios sticky y etiquetas de ratificación humana, ver [`.github/workflows/causal-diff.yml`](.github/workflows/causal-diff.yml) y [`docs/04_INTEGRACION_CICD_CAUSAL_DIFF.md`](docs/04_INTEGRACION_CICD_CAUSAL_DIFF.md).)*
 
-```powershell
-# Comparar la rama o árbol de trabajo actual contra el commit anterior en un paquete gobernado
-cge-diff --git-repo . --base-ref HEAD~1 --head-ref WORKTREE --subpath examples/saas_governed --format markdown
+---
 
-# Modo estricto para CI (devuelve exit code 1 si detecta regresiones críticas)
-python -m cge.diff --git-repo . --base-ref main --head-ref WORKTREE --subpath golden_case --format json --check
-```
+## 📊 Evidencia Empírica Verificada (`v1.0.0-rc1` — Sin Maquillaje)
 
-### 4. Explorador Visual Local (`golden_case`)
+Todos los resultados están sellados bajo manifiestos SHA-256 reproducibles offline ([`field_v0_manifest.json`](benchmark/field_bench/field_v0_manifest.json) y [`baseline_v0_manifest.json`](benchmark/baseline_bench/baseline_v0_manifest.json)) y documentados al detalle en [`docs/08_INFORME_PRUEBA_DE_FUEGO_EXTERNA.md`](docs/08_INFORME_PRUEBA_DE_FUEGO_EXTERNA.md):
 
-```powershell
-python run_ui.py golden_case
-```
+| Estudio / Experimento | Sujeto Evaluado | Resultado Verificado | Veredicto |
+|---|---|---|---|
+| **`E1` — Cobertura Zero-Config (`H4`)** | `1,026` funciones públicas + `432` métodos OOP en 4 paquetes OSS MIT (`amortization`, `stockpyl`, `episia`, `fluids`) | **`70.47%` `Cov_micro` (`723/1,026`)**, **`66.16%` `Cov_macro`**, `73/432` OOP, **`0` divergencias numéricas Sobol** ($\le 10^{-6}$) | **`PASS`** |
+| **`E3` — Replay Git & Bugs OSS Reales** | Historial Git upstream + auditoría estática/dinámica sobre el corpus congelado (`184` archivos) | **`7 / 7`** regresiones históricas bloqueadas por `cge-diff --check` (`+1/1` control algebraico limpio, `0` FP) y **`11 / 11`** bugs vivos *upstream* verificados en Python real | **`PASS`** |
+| **Código IA Silencioso (`cge_audit_regimes`)** | `20` paquetes multi-módulo (`10` limpios + `10` con bugs de refactorización IA que pasan `100%` de `pytest`) | **`100.0%` recall (`10/10`) y `0.0%` FPR** (vs. `0.0%` `pytest`, `10.0%` `Sobol-1000` y `30.0%` `Random-1000`) + `27/71` saltos `Piecewise` certificados en OSS | **`PASS`** |
+| **`E2` — Benchmark A/B Agente LLM (`H1`–`H3`)** | `gemini-3.1-pro-preview` (`192` ejecuciones, split ciego 50/50, `0` *LLM-as-a-Judge*, `A0` Python vs. `A1` Zero-Config MCP) | **`H2 PASS`** (`0.00%` falsa confianza); **`H1 FAIL`** (empate `85.42%` core / `86.46%` global por efecto techo en `A0`; **`+25.00 pp` en `Q3`** por compresión multi-turno `Q1->Q3` y **`51.04%` sellos formales** en `A1` vs `0%` en `A0`); **`H3 FAIL`** (`+42.1%` `Tokens/Correct` por `31/88` errores MCP y caída a `Powell` en `Q5`) | **`MIXED` (`rc1`)** |
 
 ---
 
 ## 🧪 Verificación, Tests e Integridad
 
-En Linux/macOS/WSL puedes usar `make`; en **Windows PowerShell** (donde `make` no suele estar instalado) usa directamente los comandos equivalentes:
-
 | Objetivo | Linux / macOS (`make`) | Windows PowerShell | Duración orientativa |
 |---|---|---|---|
-| **Suite rápida (`test-fast`)** | `make test-fast` | `python -m pytest tests/unit tests/test_ingest_adapters.py golden_case/tests benchmark -m "not slow" -q` | ~70 s |
-| **Tests lentos (stdio/HTTP/git)** | `python -m pytest tests/unit -m slow -q` | `python -m pytest tests/unit -m slow -q` | ~140 s |
-| **Aceptación E2E + integridad** | `make test-e2e` | `python -m pytest tests/e2e_acceptance -q` | ~7 min |
-| **Suite completa (`test-full`)** | `make test-full` | `python -m pytest -q` | ~11 min (363 tests) |
-| **Lint acotado (`ruff`)** | `make lint` | `python -m ruff check cge/diff cge/ingest_adapters cge/mcp tests/unit tests/test_ingest_adapters.py examples run_ui.py` | < 2 s |
-| **Candado `baseline_v0`** | `make verify-baseline` | `python benchmark/baseline_bench/generate_manifest.py --verify; python benchmark/baseline_bench/ground_truth.py --verify` | < 5 s |
+| **Dogfooding 3 capas** | `make dogfood` | Ver bloque PowerShell en [`docs/DOGFOODING_LOG.md`](docs/DOGFOODING_LOG.md) | `< 5 s` |
+| **Candados SHA-256 (`baseline` + `field`)** | `make verify-baseline && make verify-field-corpus` | `python benchmark/baseline_bench/generate_manifest.py --verify; python -B benchmark/field_bench/freeze_corpus.py --verify; python -B benchmark/field_bench/ground_truth.py --verify; python -B benchmark/field_bench/generate_field_manifest.py --verify` | `< 15 s` |
+| **Lint acotado (`ruff`)** | `make lint` | `python -m ruff check cge/diff cge/ingest_adapters cge/mcp benchmark/field_bench tests/unit tests/test_ingest_adapters.py examples run_ui.py` | `< 2 s` |
+| **Suite rápida (`test-fast`)** | `make test-fast` | `python -m pytest tests/unit tests/test_ingest_adapters.py golden_case/tests benchmark -m "not slow" -q` | `~90 s` |
+| **Aceptación E2E + integridad** | `make test-e2e` | `python -m pytest tests/e2e_acceptance -q` | `~7 min` |
+| **Suite completa (`test-full`)** | `make test-full` | `python -m pytest -q` | `~12 min` |
 
 ---
 
 ## 📁 Estructura del Repositorio
 
 ```text
-├── pyproject.toml              # Empaquetado actordb-cge, extras [ui]/[dev], scripts y config de ruff
-├── Makefile                    # Atajos reproducibles para CI y entornos Unix
-├── MANIFIESTO.md               # Tesis estratégica, formalización M_ActorDB y hoja de ruta resumida
-├── README.md                   # Guía de instalación, conexión MCP, CLI y verificación
-├── cge/                        # Núcleo matemático, compiladores, MCP y Causal Diff
-│   ├── mcp/                    # Servidor MCP (stdio/SSE/HTTP), ActorDBOracle y prover formal/intervalar
-│   ├── diff/                   # Motor de Causal Diff estructural/semántico e integración Git read-only
-│   ├── ingest_adapters/        # GenericPackageAdapter (Zero-Config + actordb.yaml) y adaptadores de dominio
-│   ├── solver/                 # Solvers exactos/numéricos (LP, MILP, QP, NLP, MINLP, Minimal IIS)
-│   ├── ingest.py               # Extractor AST clásico (pila híbrida CSV + *_BOUNDS, ej. golden_case)
-│   ├── universal_compiler.py   # Transpiladores multi-fuente experimentales (pandas, SQL, Markdown, CSV)
-│   ├── fidelity.py             # Certificación empírica de fidelidad (muestreo Sobol)
-│   ├── layer1_heuristic.py     # Enrutamiento causal rápido sobre semianillo Max-Product
-│   ├── layer2_exact.py         # Interfaz de optimización exacta y precios sombra
-│   ├── audit.py                # Diagnóstico de patologías estructurales (T1-T7)
-│   ├── copilot.py              # Copiloto determinista sobre CausalIR
-│   ├── empirical.py            # Estimación econométrica estructural desde tablas
-│   ├── monte_carlo.py          # Simulación estocástica y optimización bajo incertidumbre (CVaR)
-│   └── schema.py               # Esquema de grafo canónico (CausalGraph, Node, Edge, Constraint)
-├── examples/                   # Paquetes multi-módulo de referencia
-│   ├── saas_unit_economics/    # Ejemplo Capa 1 (Zero-Config puro + compuerta P5)
-│   └── saas_governed/          # Ejemplo Capa 2 (gobernado por actordb.yaml)
-├── docs/                       # Especificaciones conceptuales, operativas y estudios
-│   ├── HOJA_DE_RUTA_CONCEPTUAL.md
-│   ├── IR_SPEC.md
-│   ├── 01_ALCANCE_Y_ONTOLOGIA_DOMINIO.md
-│   ├── 02_FRONTERA_IMPERATIVA_Y_CONTRATOS.md
-│   ├── 03_TIEMPO_ESTADO_Y_CICLOS.md
-│   ├── 04_INTEGRACION_CICD_CAUSAL_DIFF.md
-│   ├── 05_CATALOGO_ESCENARIOS_ORACULO_MCP.md
-│   ├── 06_INGESTA_UNIVERSAL_P5_Y_ACTORDB_YAML.md
-│   ├── 07_HITO_PRUEBA_DE_FUEGO_EXTERNA.md
-│   └── baseline/               # Estudio de estado del arte, vacíos y marco de métricas (01..04)
-├── .github/workflows/
-│   ├── tests.yml               # Lint + integridad baseline + matriz test-fast (Ubuntu/Windows) + test-full
-│   └── causal-diff.yml         # Auditoría diferencial automática en Pull Requests
+├── pyproject.toml              # Paquete actordb-cge (1.0.0rc1), scripts actordb-mcp y cge-diff
+├── Makefile                    # Atajos reproducibles (test-fast, dogfood, verify-field-corpus)
+├── MANIFIESTO.md               # Tesis estratégica y formalización M_ActorDB
+├── README.md                   # Onboarding < 3 min, GitHub Action en 10 líneas y evidencia empírica
+├── cge/                        # Núcleo matemático congelado en FR = bd4fe5b
+│   ├── mcp/                    # Servidor MCP, ActorDBOracle, prover intervalar y regime_auditor
+│   ├── diff/                   # Motor Causal Diff estructural/semántico e integración Git read-only
+│   ├── ingest_adapters/        # GenericPackageAdapter (Zero-Config + OOP + híbrido L0/L1+L2 + actordb.yaml)
+│   └── solver/                 # Solvers exactos/numéricos (LP, MILP, QP, NLP, MINLP, Minimal IIS)
+├── examples/                   # Paquetes multi-módulo ejecutables sin claves API
+│   ├── saas_unit_economics/    # Capa 1: Zero-Config puro + compuerta epistémica P5
+│   ├── saas_governed/          # Capa 2: Gobernado por sidecar declarativo actordb.yaml
+│   └── tax_benefit_cliffs/     # Auditoría cross-módulo de benefit cliffs (>100% EMTR) y síntesis QP
+├── docs/                       # Especificaciones (01..07), informe empírico final (08) y DOGFOODING_LOG.md
+├── .github/
+│   ├── actions/cge-diff/       # Composite Action oficial invocable en 10 líneas de YAML
+│   └── workflows/              # Matrices CI multiplataforma (tests.yml) y gobernanza PR (causal-diff.yml)
 ├── golden_case/                # Caso operativo base (sellado en baseline_v0)
-├── benchmark/                  # OR-Bench (20 problemas) y estudio sellado baseline_bench (41 SHA-256)
-├── tests/                      # Suites unitarias (tests/unit/) y de aceptación E2E (tests/e2e_acceptance/)
-└── ui/                         # Explorador visual FastAPI + frontend interactivo
+├── benchmark/
+│   ├── baseline_bench/         # Estudio fundacional sellado (41 hashes SHA-256)
+│   └── field_bench/            # Prueba de Fuego Externa (E1, E2 F4 oficial, E3 replay, field_v0_manifest.json)
+├── tests/                      # Suites unitarias (tests/unit/) y aceptación E2E (tests/e2e_acceptance/)
+└── ui/                         # Explorador visual local FastAPI (python run_ui.py golden_case)
 ```
 
 ---
 
-## ⚠️ Límites Conocidos y Fronteras Actuales
+## ⚠️ Límites Conocidos y Backlog hacia `v1.1` / `v2.0`
 
-1. **Naturaleza de `B0`–`B2` en `baseline_v0`:** En el estudio sellado `benchmark/baseline_bench/`, los contendientes `B0`–`B2` son arquetipos deterministas offline (reproducibles sin claves API), **no** agentes LLM ejecutados en vivo; además, `B3` empleó 5 adaptadores especializados de dominio. La validación empírica A/B con un agente LLM real sobre repositorios externos no vistos está diseñada como siguiente hito en [`docs/07_HITO_PRUEBA_DE_FUEGO_EXTERNA.md`](docs/07_HITO_PRUEBA_DE_FUEGO_EXTERNA.md).
-2. **Doble pila de compilación actual:** `ActorDBOracle` (`cge/mcp/`) y `CausalDiffEngine` (`cge/diff/`) operan de forma nativa sobre `GenericPackageAdapter` + `actordb.yaml` (además de mantener retrocompatibilidad con `ASTIngestPipeline` para `golden_case`). En cambio, `ui/` y `cge/universal_compiler.py` siguen conectados únicamente a la pila clásica y aún no leen `actordb.yaml`.
-3. **Fronteras de `GenericPackageAdapter`:** Soporta módulos Python numéricos/lógicos cross-módulo (`L0/L1` simbólico y `L2` bucles imperativos puros acotados), pero aún no modela mutación compleja de objetos en sitio (`O2`), pipelines `pandas`/`SQL` acoplados dentro de funciones ni actores tensoriales indexados (Problemática `P3`).
-4. **Inmutabilidad del núcleo histórico:** Para preservar el candado de integridad del estudio `baseline_v0` (`TestCgeDirectoryIntegrity` y los 41 hashes SHA-256), los módulos raíz históricos de `cge/` permanecen congelados; la evolución activa vive en `cge/mcp/`, `cge/diff/` y `cge/ingest_adapters/`.
+1. **Fricciones MCP Zero-Config identificadas en `E2` (`v1.0.0-rc1` $\to$ `v1.1`):** En modo Zero-Config sin inspección previa de actores, `1/3` de las llamadas MCP del agente en `F4` devolvieron `UNKNOWN_ACTOR` o errores de esquema en cotas abiertas `[0.2, null]`, y las optimizaciones sobre funciones `L2` (`yield` / `@dataclass` con `math.ceil`) caen al optimizador sin derivadas `Powell` (`SAMPLED_VERIFIED`), elevando el consumo de tokens frente a `run_python` directo en funciones cortas (`docs/08` §5 y §7.2).
+2. **Fronteras actuales de `GenericPackageAdapter`:** Compila el `70.47%` de funciones cuantitativas escalares/proyectables cross-módulo y métodos OOP puros, absteniéndose honestamente ante mutación imperativa compleja en sitio (`O2`), pipelines `pandas`/`networkx` acoplados y actores tensoriales indexados (Problemática `P3`, horizonte `v2.0`).
+3. **Doble pila histórica:** `ActorDBOracle` (`cge/mcp/`) y `CausalDiffEngine` (`cge/diff/`) operan nativamente sobre `GenericPackageAdapter` + `actordb.yaml`, mientras que `ui/` y `cge/universal_compiler.py` permanecen sobre la pila clásica para preservar intactos los `41` hashes SHA-256 de `baseline_v0`.

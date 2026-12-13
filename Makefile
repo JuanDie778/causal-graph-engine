@@ -43,6 +43,7 @@ verify-field-tasks:
 
 verify-field-corpus: verify-field-tasks
 	$(PY) -B benchmark/field_bench/freeze_corpus.py --verify
+	$(PY) -B benchmark/field_bench/generate_field_manifest.py --verify
 
 probe-e1:
 	$(PY) benchmark/field_bench/coverage_probe.py --output-dir benchmark/field_bench/results

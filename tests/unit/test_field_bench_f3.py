@@ -1021,7 +1021,7 @@ def test_e2_report_mcnemar_task_level_and_per_rep_anti_pseudoreplication(tmp_pat
     assert "pseudoreplication" in pooled["pseudoreplication_warning"].lower() or "correlated" in pooled["pseudoreplication_warning"].lower()
     assert pooled["p_value_two_sided"] < tl["p_value_two_sided"]
 
-    # End-to-end summary + Markdown generation including real E1 v2 H4
+    # End-to-end summary + Markdown generation including real E1 fr (bd4fe5b) H4
     traces_path = tmp_path / "traces.jsonl"
     traces_path.write_text("\n".join(json.dumps(t) for t in traces) + "\n", encoding="utf-8")
     summary, json_path, md_path = generate_e2_report(traces_path)
@@ -1030,7 +1030,7 @@ def test_e2_report_mcnemar_task_level_and_per_rep_anti_pseudoreplication(tmp_pat
     assert summary["hypotheses"]["H2"]["status"] == "PASS"
     assert summary["hypotheses"]["H3"]["status"] == "PASS"
     assert summary["hypotheses"]["H4"]["status"] == "PASS"
-    assert summary["hypotheses"]["H4"]["cov_micro"] == pytest.approx(0.702729, abs=1e-4)
+    assert summary["hypotheses"]["H4"]["cov_micro"] == pytest.approx(723 / 1026, abs=1e-5)
     assert summary["hypotheses"]["H4"]["numerical_divergence_count"] == 0
 
     md_text = md_path.read_text(encoding="utf-8")
