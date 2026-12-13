@@ -1,7 +1,7 @@
 """Statistical aggregator and Experiment E2 report generator (docs/07 Phase F3).
 
 Reads ``traces.jsonl`` (and optional ``run_manifest.json`` and
-``e1_coverage_v2.json``) and produces dual machine/human artifacts:
+``e1_coverage_fr.json`` / ``e1_coverage_v2.json``) and produces dual machine/human artifacts:
 - ``summary.json`` (strict RFC-8259 JSON, ``allow_nan=False``)
 - ``summary.md`` (publication-ready tables without collapsing to a single scalar)
 
@@ -41,7 +41,8 @@ from scipy import stats as scipy_stats
 sys.dont_write_bytecode = True
 
 FIELD_BENCH_DIR = Path(__file__).resolve().parent
-DEFAULT_E1_COVERAGE_PATH = FIELD_BENCH_DIR / "results" / "e1_coverage_v2.json"
+REPO_ROOT = FIELD_BENCH_DIR.parents[1]
+DEFAULT_E1_COVERAGE_PATH = FIELD_BENCH_DIR / "results" / "e1_coverage_fr.json"
 
 CORE_QUESTION_TYPES: Tuple[str, ...] = ("Q2", "Q4", "Q5", "Q6")
 ALL_QUESTION_TYPES: Tuple[str, ...] = ("Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8")
@@ -616,12 +617,22 @@ def bootstrap_task_delta_ci(
     }
 
 
+def _format_report_source_path(path: Optional[Path]) -> Optional[str]:
+    if path is None:
+        return None
+    try:
+        return path.resolve().relative_to(REPO_ROOT.resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
 def _evaluate_h4_from_e1(e1_coverage_path: Optional[Path]) -> Dict[str, Any]:
+    src_str = _format_report_source_path(e1_coverage_path)
     if e1_coverage_path is None or not e1_coverage_path.is_file():
         return {
             "status": "NOT_PROVIDED",
             "passed": None,
-            "source_file": str(e1_coverage_path) if e1_coverage_path is not None else None,
+            "source_file": src_str,
         }
     try:
         data = json.loads(e1_coverage_path.read_text(encoding="utf-8"))
@@ -639,14 +650,14 @@ def _evaluate_h4_from_e1(e1_coverage_path: Optional[Path]) -> Dict[str, Any]:
             "cov_macro": round(cov_macro, 6),
             "numerical_divergence_count": divergences,
             "engine_commit_sha": data.get("engine_commit_sha"),
-            "source_file": str(e1_coverage_path),
+            "source_file": src_str,
         }
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return {
             "status": "ERROR",
             "passed": None,
             "error": str(exc),
-            "source_file": str(e1_coverage_path),
+            "source_file": src_str,
         }
 
 
