@@ -1,0 +1,129 @@
+name: "ActorDB Causal Diff Gate"
+description: "Zero-Config & actordb.yaml semantic/causal regression gate (cge-diff --check) for quantitative Python PRs."
+author: "ActorDB & Causal Graph Engine"
+
+inputs:
+  subpath:
+    description: "Relative package directory inside the repository to audit ('.' for repository root)."
+    required: false
+    default: "."
+  entrypoint:
+    description: "Optional public function or submodel ID to audit (leave empty for directory-level AST change-cone)."
+    required: false
+    default: ""
+  base-ref:
+    description: "Optional explicit Git base ref (auto-resolves origin/<base_ref> on pull_request or HEAD~1 otherwise)."
+    required: false
+    default: ""
+  head-ref:
+    description: "Git head ref to compare against base-ref ('HEAD' or 'WORKTREE')."
+    required: false
+    default: "HEAD"
+  python-version:
+    description: "Python version used to run actordb-cge (>= 3.11)."
+    required: false
+    default: "3.12"
+  install-spec:
+    description: "Optional pip install target override (defaults to the bundled action repository checkout)."
+    required: false
+    default: ""
+
+outputs:
+  verdict:
+    description: "Causal Diff verdict (PASS, WARN, FAIL, or INFRA_ERROR)."
+    value: ${{ steps.run_cge_diff.outputs.verdict }}
+  exit-code:
+    description: "Exit code returned by cge-diff --check (0, 1, or 2)."
+    value: ${{ steps.run_cge_diff.outputs.exit_code }}
+  report-json:
+    description: "Path to the generated JSON Causal Diff report."
+    value: ${{ steps.run_cge_diff.outputs.report_json }}
+  report-markdown:
+    description: "Path to the generated Markdown Causal Diff report."
+    value: ${{ steps.run_cge_diff.outputs.report_markdown }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install actordb-cge
+      shell: bash
+      env:
+        INSTALL_SPEC: ${{ inputs.install-spec }}
+        ACTION_DIR: ${{ github.action_path }}
+      run: |
+        python -m pip install --upgrade pip
+        if [ -n "$INSTALL_SPEC" ]; then
+          python -m pip install "$INSTALL_SPEC"
+        else
+          REPO_BUNDLE="$(cd "${ACTION_DIR}/../../.." && pwd)"
+          python -m pip install "$REPO_BUNDLE"
+        fi
+
+    - name: Resolve refs and execute cge-diff --check
+      id: run_cge_diff
+      shell: bash
+      env:
+        EXPLICIT_BASE: ${{ inputs.base-ref }}
+        HEAD_REF: ${{ inputs.head-ref }}
+        SUBPATH_IN: ${{ inputs.subpath }}
+        ENTRYPOINT_IN: ${{ inputs.entrypoint }}
+        EVENT_NAME: ${{ github.event_name }}
+        GH_BASE_REF: ${{ github.base_ref }}
+      run: |
+        if [ -n "$EXPLICIT_BASE" ]; then
+          EFFECTIVE_BASE="$EXPLICIT_BASE"
+        elif [ "$EVENT_NAME" = "pull_request" ] && [ -n "$GH_BASE_REF" ]; then
+          git fetch --no-tags origin "+refs/heads/${GH_BASE_REF}:refs/remotes/origin/${GH_BASE_REF}"
+          EFFECTIVE_BASE="origin/${GH_BASE_REF}"
+        elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+          EFFECTIVE_BASE="HEAD~1"
+        else
+          EFFECTIVE_BASE="HEAD"
+        fi
+
+        if [ -n "$SUBPATH_IN" ] && [ "$SUBPATH_IN" != "." ]; then
+          if ! git cat-file -e "${EFFECTIVE_BASE}:${SUBPATH_IN}" 2>/dev/null; then
+            EFFECTIVE_BASE="$HEAD_REF"
+          fi
+        fi
+
+        REPORT_DIR="${RUNNER_TEMP:-.}/cge_diff_reports"
+        mkdir -p "$REPORT_DIR"
+        JSON_OUT="${REPORT_DIR}/causal_diff_report.json"
+        MD_OUT="${REPORT_DIR}/causal_diff_report.md"
+
+        ARGS=(--git-repo . --base-ref "$EFFECTIVE_BASE" --head-ref "$HEAD_REF")
+        if [ -n "$SUBPATH_IN" ] && [ "$SUBPATH_IN" != "." ]; then
+          ARGS+=(--subpath "$SUBPATH_IN")
+        fi
+        if [ -n "$ENTRYPOINT_IN" ]; then
+          ARGS+=(--entrypoint "$ENTRYPOINT_IN")
+        fi
+
+        set +e
+        cge-diff "${ARGS[@]}" --format json --check > "$JSON_OUT"
+        DIFF_EXIT=$?
+        set -e
+
+        echo "exit_code=${DIFF_EXIT}" >> "$GITHUB_OUTPUT"
+        echo "report_json=${JSON_OUT}" >> "$GITHUB_OUTPUT"
+        echo "report_markdown=${MD_OUT}" >> "$GITHUB_OUTPUT"
+
+        if [ "$DIFF_EXIT" -ge 2 ] || [ ! -s "$JSON_OUT" ]; then
+          echo "verdict=INFRA_ERROR" >> "$GITHUB_OUTPUT"
+          exit 2
+        fi
+
+        cge-diff "${ARGS[@]}" --format markdown > "$MD_OUT"
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$MD_OUT" ]; then
+          cat "$MD_OUT" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        VERDICT="$(python -c "import json, sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('verdict', 'UNKNOWN'))" "$JSON_OUT")"
+        echo "verdict=${VERDICT}" >> "$GITHUB_OUTPUT"
+        exit "$DIFF_EXIT"
